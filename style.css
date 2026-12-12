@@ -133,3 +133,4 @@ input[type=search]{flex:1;font-size:19px}
 #toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:12px;font-weight:650;z-index:50;max-width:90vw}
 @media(max-width:560px){.tabs button{padding:8px 6px}.hk{font-size:18px}.tempo{font-size:18px}.start{font-size:16px}}
 @media(max-width:560px){#fDown,#fUp{display:none}.tools .btn{padding:0 8px}}
+.tempo.unset{border-style:dashed;color:var(--mute);border-color:var(--mute);font-size:16px}

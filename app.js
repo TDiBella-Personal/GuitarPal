@@ -1,6 +1,6 @@
 /* GuitarPal: offline-first gig songbook. Songs sync from an encrypted library file and live in IndexedDB. */
 'use strict';
-const APP_VERSION = 'v2.0';
+const APP_VERSION = 'v2.1';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const STATUSES = ['new', 'learning', 'ready'];
@@ -358,9 +358,10 @@ async function renderSong() {
   const key = trKey(s.key || '', k);
   $('sKey').innerHTML = key ? `${esc(key)}${s.capo ? `<small>Capo ${esc(s.capo)}</small>` : ''}${k ? `<small>(${k > 0 ? '+' : ''}${k})</small>` : ''}` : (s.capo ? `<small>Capo ${esc(s.capo)}</small>` : '');
   $('sKey').hidden = !key && !s.capo;
-  const bpm = parseFloat(String(s.tempo || '').replace(/[^\d.]/g, ''));
-  $('sTempo').textContent = bpm ? `♩ ${bpm}` : '';
-  $('sTempo').disabled = !bpm;
+  const bpm = songBpm(s);
+  $('sTempo').textContent = bpm ? `♩ ${bpm}` : 'Tap tempo';
+  $('sTempo').classList.toggle('unset', !bpm);
+  TAP.times = [];
   $('sFeel').textContent = [s.feel, s.meter && s.meter !== 4 ? `${s.meter}/4` : ''].filter(Boolean).join(' · ');
   $('tVal').textContent = k ? (k > 0 ? '+' : '') + k : '0';
   $('sNotes').textContent = s.notes || '';
@@ -436,9 +437,29 @@ function click(accent) {
     o.connect(g).connect(CI.ac.destination); o.start(t); o.stop(t + 0.07);
   } catch (e) { /* no audio, visual only */ }
 }
+function songBpm(s) {
+  return +((M().bpm || {})[s.id]) || parseFloat(String(s.tempo || '').replace(/[^\d.]/g, '')) || 0;
+}
+// Songs with no tempo yet: tap the button in time (4+ taps) and it's saved on this device.
+const TAP = {times: [], timer: null};
+function tapTempo() {
+  const now = performance.now(), t = TAP.times;
+  if (t.length && now - t[t.length - 1] > 2000) t.length = 0;
+  t.push(now);
+  clearTimeout(TAP.timer);
+  if (t.length < 2) { $('sTempo').textContent = 'Keep tapping'; return; }
+  const span = (t[t.length - 1] - t[Math.max(0, t.length - 8)]) / (Math.min(t.length, 8) - 1);
+  const bpm = Math.round(60000 / span);
+  $('sTempo').textContent = `♩ ${bpm} ·`;
+  if (t.length >= 4) TAP.timer = setTimeout(async () => {
+    M().bpm = {...(M().bpm || {}), [S.cur]: bpm}; await saveMeta();
+    toast(`Saved ♩ ${bpm} on this device. Tell Claude to put it on your other one.`);
+    renderSong();
+  }, 1500);
+}
 function startCount(continuous) {
   const s = byId(S.cur); if (!s) return;
-  const bpm = parseFloat(String(s.tempo || '').replace(/[^\d.]/g, '')); if (!bpm) return;
+  const bpm = songBpm(s); if (!bpm) return;
   stopCount();
   const meter = +s.meter || 4, bars = continuous ? Infinity : +M().ciBars || 2, total = bars * meter, ms = 60000 / bpm;
   if (M().ciSound && !CI.ac) { try { CI.ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} }
@@ -601,8 +622,9 @@ function wire() {
   // Count-in: tap = count-in, press and hold = keep running
   let holdT = null, held = false;
   const tb = $('sTempo');
-  tb.addEventListener('pointerdown', () => { held = false; holdT = setTimeout(() => { held = true; startCount(true); }, 550); });
-  tb.addEventListener('pointerup', () => { clearTimeout(holdT); if (!held) startCount(false); });
+  const hasBpm = () => !!songBpm(byId(S.cur) || {});
+  tb.addEventListener('pointerdown', () => { held = false; if (hasBpm()) holdT = setTimeout(() => { held = true; startCount(true); }, 550); else tapTempo(); });
+  tb.addEventListener('pointerup', () => { clearTimeout(holdT); if (!held && hasBpm() && !TAP.times.length) startCount(false); });
   tb.addEventListener('pointerleave', () => clearTimeout(holdT));
   tb.addEventListener('contextmenu', e => e.preventDefault());
   $('countin').onclick = stopCount;
