@@ -134,3 +134,4 @@ input[type=search]{flex:1;font-size:19px}
 @media(max-width:560px){.tabs button{padding:8px 6px}.hk{font-size:18px}.tempo{font-size:18px}.start{font-size:16px}}
 @media(max-width:560px){#fDown,#fUp{display:none}.tools .btn{padding:0 8px}}
 .tempo.unset{border-style:dashed;color:var(--mute);border-color:var(--mute);font-size:16px}
+.seg:empty{display:none}
