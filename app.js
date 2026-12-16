@@ -1,6 +1,6 @@
 /* GuitarPal: offline-first gig songbook. Songs sync from an encrypted library file and live in IndexedDB. */
 'use strict';
-const APP_VERSION = 'v2.3';
+const APP_VERSION = 'v2.4';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const STATUSES = ['new', 'learning', 'ready'];
@@ -501,7 +501,12 @@ async function requestWake() {
   try { S.wake = await navigator.wakeLock.request('screen'); S.wake.addEventListener('release', () => { S.wake = null; }); } catch (e) { S.wake = null; }
 }
 function releaseWake() { if (S.wake) { S.wake.release().catch(() => {}); S.wake = null; } }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.tab === 'song') requestWake(); });
+let lastSync = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  if (S.tab === 'song') requestWake();
+  if (Date.now() - lastSync > 60000) sync(false); // reopening the app checks for new songs
+});
 
 /* ---------- Encrypted sync ---------- */
 const b64d = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
@@ -535,7 +540,7 @@ let syncing = false;
 async function sync(manual) {
   if (!S.keyRec || syncing) return;
   if (!navigator.onLine) { dot('off'); if (manual) toast('Offline. Using the songs on this device.'); return; }
-  syncing = true; dot('busy');
+  syncing = true; lastSync = Date.now(); dot('busy');
   try {
     const file = await fetchLib();
     if (file.salt !== S.keyRec.salt) { // passphrase was changed: ask again
