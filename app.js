@@ -394,7 +394,7 @@ async function renderSong() {
       const u = URL.createObjectURL(img.blob); S.urls.push(u);
       box.insertAdjacentHTML('beforeend', `<img src="${u}" alt="">`);
     }
-  } else $('sBody').innerHTML = '<p class="empty">No chart for this one yet. Tell Claude the song and key.</p>';
+  } else $('sBody').innerHTML = `<p class="empty">Chart not loaded yet.${s.key ? ` Key ${esc(s.key)}${s.capo ? ', capo ' + esc(s.capo) : ''}.` : ''}</p>`;
   const [p, n] = navTargets();
   $('sPrev').disabled = !p; $('sNext').disabled = !n;
   $('sPrevName').textContent = p ? byId(p).title : '';
