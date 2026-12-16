@@ -1,6 +1,6 @@
 /* GuitarPal: offline-first gig songbook. Songs sync from an encrypted library file and live in IndexedDB. */
 'use strict';
-const APP_VERSION = 'v2.4';
+const APP_VERSION = 'v2.5';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const STATUSES = ['new', 'learning', 'ready'];
@@ -370,7 +370,8 @@ async function renderSong() {
   $('sKey').innerHTML = key ? `${esc(key)}${s.capo ? `<small>Capo ${esc(s.capo)}</small>` : ''}${k ? `<small>(${k > 0 ? '+' : ''}${k})</small>` : ''}` : (s.capo ? `<small>Capo ${esc(s.capo)}</small>` : '');
   $('sKey').hidden = !key && !s.capo;
   const bpm = songBpm(s);
-  $('sTempo').textContent = bpm ? `♩ ${bpm}` : 'Tap tempo';
+  const approx = s.tempoApprox && !(M().bpm || {})[s.id];
+  $('sTempo').textContent = bpm ? `♩ ${approx ? '~' : ''}${bpm}` : 'Tap tempo';
   $('sTempo').classList.toggle('unset', !bpm);
   TAP.times = [];
   $('sFeel').textContent = [s.feel, s.meter && s.meter !== 4 ? `${s.meter}/4` : ''].filter(Boolean).join(' · ');
