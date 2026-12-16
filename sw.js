@@ -1,5 +1,5 @@
 // Bump VERSION on every release so devices pick up the new app shell.
-const VERSION = 'guitarpal-v2.2';
+const VERSION = 'guitarpal-v2.3';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => {
