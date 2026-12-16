@@ -1,6 +1,6 @@
 /* GuitarPal: offline-first gig songbook. Songs sync from an encrypted library file and live in IndexedDB. */
 'use strict';
-const APP_VERSION = 'v2.1';
+const APP_VERSION = 'v2.2';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const STATUSES = ['new', 'learning', 'ready'];
@@ -220,8 +220,8 @@ function songRow(s, n, cls = '') {
     <span><span class="t">${esc(s.title)}</span><span class="a">${esc(s.artist || '')}</span></span>
     <span class="meta">${s.status && s.status !== 'ready' ? `<span class="pill ${s.status}">${STATUS_LABEL[s.status]}</span>` : ''}${s.key ? `<span class="key">${esc(trKey(s.key, k))}</span>` : ''}</span></li>`;
 }
-function missingRow(title, n) {
-  return `<li class="row-item missing"><span class="n">${n}</span><span><span class="t">${esc(title)}</span><span class="a">Not in your songbook yet</span></span><span></span></li>`;
+function missingRow(title, n, note) {
+  return `<li class="row-item missing"><span class="n">${n}</span><span><span class="t">${esc(title)}</span><span class="a">${esc(note || 'Not in your songbook yet')}</span></span><span></span></li>`;
 }
 
 /* ---------- Gig ---------- */
@@ -240,15 +240,25 @@ function renderGig() {
   const inSet = new Set(setSongIds(set));
   if (set) {
     let n = 0;
-    const items = set.songs.map(x => {
+    // set entries: song id, {title} not in songbook, {slot} open pick, {brk} set divider
+    let si = -1;
+    const items = set.songs.map((x, pos) => {
+      if (x && x.brk) return {brk: x.brk};
       n++;
-      if (typeof x !== 'string' || !byId(x)) return {miss: typeof x === 'string' ? x : x.title, n};
-      return {s: byId(x), n};
+      if (x && x.slot) return {slot: x.slot, note: x.note, n};
+      if (typeof x !== 'string' || !byId(x)) return {miss: typeof x === 'string' ? x : x.title, note: x.note, n};
+      si++;
+      return {s: byId(x), n, si};
     });
-    const shown = q ? items.filter(it => it.s ? matchScore(it.s, norm(q).trim()) : norm(it.miss).includes(norm(q))) : items;
+    const shown = q ? items.filter(it => it.s ? matchScore(it.s, norm(q).trim()) : !it.brk && norm(it.miss || it.slot).includes(norm(q))) : items;
     const curId = S.ctx[S.ctxIdx];
-    $('setHead').innerHTML = `<b>${esc(set.name)}</b> &middot; ${items.length} songs`;
-    $('gigSet').innerHTML = shown.map(it => it.s ? songRow(it.s, it.n, it.s.id === curId && S.ctxKind === 'set' ? 'cur' : '') : missingRow(it.miss, it.n)).join('') || '<li class="empty">No match in this set.</li>';
+    $('setHead').innerHTML = `<b>${esc(set.name)}</b> &middot; ${n} songs`;
+    $('gigSet').innerHTML = shown.map(it => {
+      if (it.brk) return `<li class="brk">${esc(it.brk)}</li>`;
+      if (it.slot) return `<li class="row-item missing slot"><span class="n">${it.n}</span><span><span class="t">${esc(it.slot)}</span><span class="a">${esc(it.note || 'Your pick: tap a song below')}</span></span><span></span></li>`;
+      if (it.miss) return missingRow(it.miss, it.n, it.note);
+      return songRow(it.s, it.n, S.ctxKind === 'set' && S.ctxIdx === it.si && it.s.id === curId ? 'cur' : '').replace('<li ', `<li data-si="${it.si}" `);
+    }).join('') || '<li class="empty">No match in this set.</li>';
     $('setHead').hidden = false; $('gigSet').hidden = false;
   } else {
     $('setHead').hidden = true; $('gigSet').hidden = true;
@@ -287,9 +297,10 @@ function renderLibrary() {
 function renderSets() {
   const sets = [...S.sets].sort((a, b) => (b.date || '').localeCompare(a.date || '') || a.name.localeCompare(b.name));
   $('setList').innerHTML = sets.map((x, i) => {
-    const miss = x.songs.filter(y => typeof y !== 'string' || !byId(y)).length;
+    const miss = x.songs.filter(y => (typeof y === 'string' && !byId(y)) || (y && y.title)).length;
+    const cnt = x.songs.filter(y => !(y && y.brk)).length;
     return `<li class="row-item ${x.id === M().currentSet ? 'cur' : ''}" data-set="${x.id}"><span class="n">${i + 1}</span>
-      <span><span class="t">${esc(x.name)}</span><span class="a">${x.songs.length} songs${x.date ? ' &middot; ' + esc(x.date) : ''}${miss ? ` &middot; ${miss} not in songbook` : ''}</span></span>
+      <span><span class="t">${esc(x.name)}</span><span class="a">${cnt} songs${x.date ? ' &middot; ' + esc(x.date) : ''}${miss ? ` &middot; ${miss} not in songbook` : ''}</span></span>
       <span class="meta">${x.id === M().currentSet ? '<span class="pill ready">Tonight</span>' : ''}</span></li>`;
   }).join('') || '<li class="empty">No sets yet.</li>';
 }
@@ -396,7 +407,10 @@ function step(dir) {
   const [p, n] = navTargets();
   const target = dir < 0 ? p : n;
   if (!target) return;
-  S.ctxIdx = S.ctx.indexOf(target);
+  // index math, not indexOf: a song can be in a set twice
+  const inCtx = S.ctx[S.ctxIdx] === S.cur;
+  S.ctxIdx = inCtx ? S.ctxIdx + dir : (dir < 0 ? S.ctxIdx : (S.ctx[S.ctxIdx + 1] ? S.ctxIdx + 1 : 0));
+  if (S.ctx[S.ctxIdx] !== target) S.ctxIdx = S.ctx.indexOf(target);
   S.cur = target;
   stopCount();
   renderSong();
@@ -576,7 +590,7 @@ function wire() {
   $('gigSet').onclick = e => {
     const r = e.target.closest('.row-item[data-id]'); if (!r) return;
     const ids = setSongIds(curSet());
-    openSong(r.dataset.id, ids, ids.indexOf(r.dataset.id), 'set');
+    openSong(r.dataset.id, ids, r.dataset.si !== undefined ? +r.dataset.si : ids.indexOf(r.dataset.id), 'set'); // data-si: a song can be in a set twice
   };
   $('gigRest').onclick = e => {
     const r = e.target.closest('.row-item[data-id]'); if (!r) return;

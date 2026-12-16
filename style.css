@@ -135,3 +135,5 @@ input[type=search]{flex:1;font-size:19px}
 @media(max-width:560px){#fDown,#fUp{display:none}.tools .btn{padding:0 8px}}
 .tempo.unset{border-style:dashed;color:var(--mute);border-color:var(--mute);font-size:16px}
 .seg:empty{display:none}
+.brk{list-style:none;padding:14px 6px 4px;font-weight:800;color:var(--sec);text-transform:uppercase;letter-spacing:.06em;font-size:14px;border-bottom:1px solid var(--rule)}
+.row-item.slot .t{color:var(--acc)}
