@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="GuitarPal">
+<meta name="theme-color" content="#111214">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" href="icons/icon-192.png">
+<title>GuitarPal</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top" id="top">
+  <nav class="tabs">
+    <button data-tab="gig" class="on">Gig</button>
+    <button data-tab="library">Library</button>
+    <button data-tab="sets">Sets</button>
+    <button data-tab="settings">&#9881;</button>
+  </nav>
+  <span id="syncDot" class="syncdot" title="Sync status"></span>
+</header>
+
+<!-- Gig: tonight's set + everything else -->
+<section id="v-gig" class="view">
+  <div class="bar">
+    <input id="gq" type="search" placeholder="Find a song" autocomplete="off" autocorrect="off" spellcheck="false">
+  </div>
+  <div class="bar small"><label class="grow">Set <select id="setPick"></select></label></div>
+  <h3 class="lh" id="setHead"></h3>
+  <ol id="gigSet" class="list"></ol>
+  <h3 class="lh" id="restHead">Not in this set</h3>
+  <ol id="gigRest" class="list"></ol>
+</section>
+
+<!-- Library -->
+<section id="v-library" class="view" hidden>
+  <div class="bar"><input id="q" type="search" placeholder="Search title, artist, key" autocomplete="off"></div>
+  <div class="chips" id="bandChips"></div>
+  <div class="chips" id="statusChips"></div>
+  <div class="bar small">
+    <label>Sort <select id="sort"><option value="az">A-Z</option><option value="artist">Artist</option><option value="key">Key</option><option value="status">Status</option></select></label>
+    <span id="count" class="muted"></span>
+  </div>
+  <ol id="songList" class="list"></ol>
+</section>
+
+<!-- Sets -->
+<section id="v-sets" class="view" hidden>
+  <p class="muted small pad">Forward a set list to Claude and it shows up here after the next sync. Tap a set to make it tonight's set.</p>
+  <ol id="setList" class="list"></ol>
+</section>
+
+<!-- Settings -->
+<section id="v-settings" class="view" hidden>
+  <div class="card">
+    <h3>Songs on this device</h3>
+    <p id="syncStatus" class="muted"></p>
+    <div id="unlockBox">
+      <p>Type your songbook passphrase once to unlock your charts on this device.</p>
+      <div class="row"><input id="pass" type="password" placeholder="Passphrase" autocomplete="current-password" class="grow"><button id="unlockBtn" class="btn primary">Unlock</button></div>
+    </div>
+    <div class="row"><button id="syncBtn" class="btn">Check for updates</button></div>
+  </div>
+  <div class="card">
+    <h3>Display</h3>
+    <div class="row">
+      <label>Theme <select id="theme"><option value="dark">Stage (dark)</option><option value="light">Paper (light)</option><option value="auto">Match device</option></select></label>
+      <label>Chart text <select id="fontSize"></select></label>
+    </div>
+    <label class="check"><input type="checkbox" id="keepAwake"> Keep screen on while a chart is open</label>
+  </div>
+  <div class="card">
+    <h3>Count-in</h3>
+    <div class="row">
+      <label>Bars <select id="ciBars"><option value="1">1</option><option value="2">2</option></select></label>
+      <label class="check"><input type="checkbox" id="ciSound"> Click sound (off = visual only)</label>
+    </div>
+    <p class="muted small">Tap the tempo on a chart to count in. Press and hold it to keep it running for practice; tap again to stop.</p>
+  </div>
+  <p class="muted small pad" id="ver"></p>
+</section>
+
+<!-- Song (performance) -->
+<section id="v-song" class="view perform" hidden>
+  <div class="pbar">
+    <button class="btn" id="songBack" aria-label="Back">&larr;</button>
+    <div class="ptitle"><b id="sTitle"></b><span id="sSub"></span></div>
+    <button class="btn" id="findBtn" aria-label="Find a song">&#128269;</button>
+  </div>
+  <div class="hdr">
+    <div id="sStart" class="start"></div>
+    <div class="hfacts">
+      <span id="sKey" class="hk"></span>
+      <button id="sTempo" class="tempo" type="button"></button>
+      <span id="sFeel" class="feel"></span>
+    </div>
+  </div>
+  <div class="tools">
+    <div class="seg" id="viewSeg"></div>
+    <span class="grow"></span>
+    <button class="btn" id="tDown" aria-label="Transpose down">&minus;&frac12;</button><span id="tVal" class="tval"></span><button class="btn" id="tUp" aria-label="Transpose up">+&frac12;</button>
+    <button class="btn" id="fDown" aria-label="Smaller">A&minus;</button><button class="btn" id="fUp" aria-label="Bigger">A+</button>
+    <button class="btn" id="toneBtn" hidden>Tone</button>
+  </div>
+  <div id="sTone" class="tone" hidden></div>
+  <div id="sNotes" class="pnote"></div>
+  <div id="sBody"></div>
+  <div class="pnav">
+    <button class="btn big" id="sPrev">&lsaquo; <span id="sPrevName"></span></button>
+    <span id="sPos" class="muted"></span>
+    <button class="btn big" id="sNext"><span id="sNextName"></span> &rsaquo;</button>
+  </div>
+</section>
+
+<!-- Quick find overlay -->
+<div id="finder" class="finder" hidden>
+  <div class="fbox">
+    <div class="bar"><input id="fq" type="search" placeholder="Find a song" autocomplete="off" autocorrect="off" spellcheck="false" class="grow"><button class="btn" id="fClose">Close</button></div>
+    <ol id="fList" class="list"></ol>
+  </div>
+</div>
+
+<!-- Count-in overlay -->
+<div id="countin" class="countin" hidden><div id="ciNum"></div><div id="ciSub"></div></div>
+<div id="toast" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>
