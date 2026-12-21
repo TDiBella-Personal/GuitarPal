@@ -137,3 +137,26 @@ input[type=search]{flex:1;font-size:19px}
 .seg:empty{display:none}
 .brk{list-style:none;padding:14px 6px 4px;font-weight:800;color:var(--sec);text-transform:uppercase;letter-spacing:.06em;font-size:14px;border-bottom:1px solid var(--rule)}
 .row-item.slot .t{color:var(--acc)}
+/* chord shapes */
+.ch[data-ch],.tc{cursor:pointer;-webkit-tap-highlight-color:transparent}
+.ch[data-ch]:active .cn,.tc:active{color:var(--acc)}
+.shapes{position:fixed;inset:0;z-index:30;background:rgba(0,0,0,.55);display:flex;justify-content:center;align-items:flex-end;padding:calc(10px + env(safe-area-inset-top)) 0 0}
+.shbox{background:var(--bg);border:1px solid var(--rule);border-bottom:0;border-radius:18px 18px 0 0;width:100%;max-width:860px;max-height:100%;overflow:auto;-webkit-overflow-scrolling:touch;padding:0 14px calc(14px + env(safe-area-inset-bottom))}
+.shhead{position:sticky;top:0;z-index:1;background:var(--bg);display:flex;align-items:center;gap:10px;padding:12px 0 8px;border-bottom:1px solid var(--rule)}
+.shtitle{flex:1}
+.shtitle b{display:block;font-size:30px;line-height:1.1;color:var(--chord)}
+.shtitle span{color:var(--mute);font-size:15px}
+.shapes .lh{margin:10px 2px 0}
+.shnear{display:flex;align-items:center;gap:10px;color:var(--acc);font-weight:650;font-size:15px;margin:2px 2px 6px}
+.shnear .btn{min-height:34px;padding:0 10px;font-size:14px}
+.shgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:10px;margin:8px 0 12px}
+.shape{display:flex;flex-direction:column;align-items:center;gap:2px;background:var(--card);border:1px solid var(--rule);border-radius:12px;padding:8px 4px 8px;color:var(--ink)}
+.shape.fav{border:2px solid var(--acc)}
+.shape-t{font-size:13px;font-weight:650;color:var(--mute);white-space:nowrap}
+.shape.fav .shape-t{color:var(--acc)}
+.cd{width:100%;max-width:120px;height:auto;display:block}
+.cd-f{stroke:var(--mute);stroke-width:1}.cd-s{stroke:var(--mute);stroke-width:1}
+.cd-d{fill:var(--ink)}.cd-r{fill:var(--acc)}
+.cd-x{fill:var(--mute);font-size:11px;text-anchor:middle}
+.cd-g{fill:var(--mute);font-size:8.5px;font-weight:700;text-anchor:middle}
+.cd-n{fill:var(--ink);font-size:12px;font-weight:800}

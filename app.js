@@ -1,6 +1,6 @@
 /* GuitarPal: offline-first gig songbook. Songs sync from an encrypted library file and live in IndexedDB. */
 'use strict';
-const APP_VERSION = 'v2.5';
+const APP_VERSION = 'v2.6';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const STATUSES = ['new', 'learning', 'ready'];
@@ -99,7 +99,10 @@ function renderLyrics(text, k) {
     const t = line.trim();
     if (/^#/.test(t)) return `<span class="sh">${esc(t.replace(/^#+\s*/, ''))}</span>`;
     if (/^\[[^\]]+\]$/.test(t)) return `<span class="sh">${esc(t.slice(1, -1))}</span>`;
-    if (isChordLine(line)) return `<span class="ln cl">${esc(trLine(line, k))}</span>`;
+    if (isChordLine(line)) return `<span class="ln cl">${trLine(line, k).split(/(\s+)/).map(tok => {
+      const bare = tok.replace(/^\|+|\|+$/g, '');
+      return bare && CHORD_RE.test(bare) && CH.parse(bare) ? `<span class="tc" data-ch="${esc(bare)}">${esc(tok)}</span>` : esc(tok);
+    }).join('')}</span>`;
     return `<span class="ln">${esc(line) || ' '}</span>`;
   }).join('') + '</div>';
 }
@@ -182,7 +185,7 @@ function renderBoard(text, k) {
         if (t.type === 'rep') return `<span class="rep">${esc(t.text)}</span>`;
         if (t.type === 'end') return `<span class="end">${esc(t.text)}.</span>`;
         if (t.type === 'inl') return `<span class="inl">${esc(t.text)}</span>`;
-        return `<span class="ch"><span class="cn">${chordHTML(t.name, k)}</span>${t.count !== undefined ? `<span class="cnt">${esc(t.count)}</span>` : ticksHTML(t.beats)}</span>`;
+        return `<span class="ch"${/^(N\.?C\.?|%|-)$/i.test(t.name) ? '' : ` data-ch="${esc(trChord(t.name, k))}"`}><span class="cn">${chordHTML(t.name, k)}</span>${t.count !== undefined ? `<span class="cnt">${esc(t.count)}</span>` : ticksHTML(t.beats)}</span>`;
       }).join('') + '</div>';
     }).join('');
     return `<div class="sec">${head}${lines}</div>`;
@@ -328,7 +331,7 @@ function show(tab) {
   for (const v of ['gig', 'library', 'sets', 'settings', 'song']) $('v-' + v).hidden = v !== tab;
   $('top').hidden = tab === 'song';
   document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
-  if (tab !== 'song') { releaseWake(); stopCount(); }
+  if (tab !== 'song') { releaseWake(); stopCount(); closeShapes(); }
   ({gig: renderGig, library: renderLibrary, sets: renderSets, settings: renderSettings}[tab] || (() => {}))();
   window.scrollTo(0, 0);
 }
@@ -415,6 +418,61 @@ function step(dir) {
   S.cur = target;
   stopCount();
   renderSong();
+}
+
+/* ---------- Chord shapes pop-up ----------
+  Tap a chord on a Board or Notes chart (or the Shapes button) to see small voicings for it.
+  Tap a shape to make it yours for that chord: it gets a star, shows first next time,
+  and the next chord you open is sorted by how close it is to that spot on the neck. */
+const SH = {name: '', anchor: null};
+function songChords(s, k) {
+  const out = [], add = n => { const c = CH.parse(trChord(n, k)); if (c && !out.includes(c.name)) out.push(c.name); };
+  if (s.board) for (const sec of parseBoard(s.board).secs) for (const l of sec.lines) for (const t of (l.toks || [])) if (t.type === 'ch' && !/^(N\.?C\.?|%|-)$/i.test(t.name)) add(t.name);
+  for (const text of [s.lyrics, s.chart]) if (text) for (const line of text.split('\n')) if (isChordLine(line)) for (const tok of line.trim().split(/\s+/)) { const b = tok.replace(/^\|+|\|+$/g, ''); if (b && CHORD_RE.test(b)) add(b); }
+  for (const n of (Array.isArray(s.chords) ? s.chords : String(s.chords || '').split(/[\s,]+/))) if (n) add(n);
+  return out;
+}
+function openShapes(name) {
+  SH.name = name || '';
+  const fav = (M().shapes || {})[SH.name];
+  if (fav) { const r = CH.shapes(SH.name), v = r && r.list.find(x => x.id === fav); if (v) SH.anchor = {mid: v.mid, set: v.set}; }
+  $('shapes').hidden = false;
+  $('shq').value = '';
+  renderShapes();
+  $('shBox').scrollTop = 0;
+}
+function closeShapes() { $('shapes').hidden = true; $('shq').blur(); }
+function renderShapes() {
+  const s = byId(S.cur), k = s ? ((M().tr || {})[s.id] || 0) : 0;
+  const chips = s ? songChords(s, k) : [];
+  $('shSong').innerHTML = chips.map(n => `<button class="chip ${n === SH.name ? 'on' : ''}" data-ch="${esc(n)}">${esc(n)}</button>`).join('');
+  $('shSongWrap').hidden = !chips.length;
+  const r = SH.name ? CH.shapes(SH.name) : null;
+  if (!r) {
+    $('shName').textContent = SH.name ? SH.name + '?' : 'Chord shapes';
+    $('shSpell').textContent = SH.name ? "Can't read that chord. Try something like Cm7, F9 or Ebmaj7." : (chips.length ? 'Pick a chord from this song, or type one.' : 'Type a chord, like Cm7 or F9.');
+    $('shSets').innerHTML = ''; $('shNear').hidden = true; $('shGrid').innerHTML = '';
+    return;
+  }
+  const c = r.chord, set = M().shapeSet || 'all', fav = (M().shapes || {})[SH.name];
+  $('shName').textContent = c.name;
+  $('shSpell').textContent = c.spell + (c.exact ? '' : ` · shown as ${c.shown}`) + (c.bass ? ` · ${c.bass} in the bass is the bass player's` : '');
+  $('shSets').innerHTML = [{id: 'all', label: 'All'}, ...CH.SETS].map(x => `<button class="chip ${x.id === set ? 'on' : ''}" data-set="${x.id}">${x.label}</button>`).join('');
+  let list = r.list.filter(v => set === 'all' || v.set === set);
+  list = CH.near(list, SH.anchor);
+  const f = list.find(v => v.id === fav);
+  if (f) list = [f, ...list.filter(v => v !== f)];
+  $('shNear').hidden = !SH.anchor;
+  if (SH.anchor) $('shNearTxt').textContent = `Closest to fret ${Math.round(SH.anchor.mid)} first`;
+  $('shGrid').innerHTML = list.map(v => `<button class="shape ${v.id === fav ? 'fav' : ''}" data-shape="${v.id}">${CH.diagram(v)}<span class="shape-t">${v.id === fav ? '★ Mine' : esc(v.tag || CH.SETS.find(x => x.id === v.set).label)}</span></button>`).join('')
+    || '<p class="empty">No small shape on these strings. Try All.</p>';
+}
+async function pickShape(id) {
+  const r = CH.shapes(SH.name), v = r && r.list.find(x => x.id === id); if (!v) return;
+  const m = {...(M().shapes || {})};
+  if (m[SH.name] === id) { delete m[SH.name]; SH.anchor = null; }
+  else { m[SH.name] = id; SH.anchor = {mid: v.mid, set: v.set}; }
+  M().shapes = m; await saveMeta(); renderShapes();
 }
 
 /* ---------- Finder ---------- */
@@ -639,6 +697,16 @@ function wire() {
   const fs = async d => { M().fontSize = Math.max(14, Math.min(48, +M().fontSize + d)); await saveMeta(); applyTheme(); };
   $('fUp').onclick = () => fs(2); $('fDown').onclick = () => fs(-2);
   $('toneBtn').onclick = () => { $('sTone').hidden = !$('sTone').hidden; };
+  // Chord shapes
+  $('sBody').addEventListener('click', e => { const c = e.target.closest('[data-ch]'); if (c) openShapes(c.dataset.ch); });
+  $('shapesBtn').onclick = () => openShapes('');
+  $('shClose').onclick = closeShapes;
+  $('shapes').onclick = e => { if (e.target === $('shapes')) closeShapes(); };
+  $('shSong').onclick = e => { const c = e.target.closest('[data-ch]'); if (c) openShapes(c.dataset.ch); };
+  $('shSets').onclick = async e => { const b = e.target.closest('[data-set]'); if (!b) return; M().shapeSet = b.dataset.set; await saveMeta(); renderShapes(); };
+  $('shGrid').onclick = e => { const b = e.target.closest('[data-shape]'); if (b) pickShape(b.dataset.shape); };
+  $('shNearClear').onclick = () => { SH.anchor = null; renderShapes(); };
+  $('shq').addEventListener('keydown', e => { if (e.key === 'Enter' && $('shq').value.trim()) { const v = $('shq').value.trim(); openShapes(v[0].toUpperCase() + v.slice(1)); } if (e.key === 'Escape') closeShapes(); });
   // Count-in: tap = count-in, press and hold = keep running
   let holdT = null, held = false;
   const tb = $('sTempo');
@@ -656,6 +724,7 @@ function wire() {
   $('fList').onclick = e => { const r = e.target.closest('[data-id]'); if (!r) return; closeFinder(); pickFromAnywhere(r.dataset.id); };
   // Keys (also Bluetooth page-turner pedals)
   document.addEventListener('keydown', e => {
+    if (!$('shapes').hidden) { if (e.key === 'Escape') closeShapes(); return; }
     if (S.tab !== 'song' || !$('finder').hidden || /INPUT|SELECT/.test(document.activeElement.tagName)) return;
     if (e.key === 'ArrowRight') step(1);
     else if (e.key === 'ArrowLeft') step(-1);

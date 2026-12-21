@@ -105,6 +105,7 @@
     <span class="grow"></span>
     <button class="btn" id="tDown" aria-label="Transpose down">&minus;&frac12;</button><span id="tVal" class="tval"></span><button class="btn" id="tUp" aria-label="Transpose up">+&frac12;</button>
     <button class="btn" id="fDown" aria-label="Smaller">A&minus;</button><button class="btn" id="fUp" aria-label="Bigger">A+</button>
+    <button class="btn" id="shapesBtn">Shapes</button>
     <button class="btn" id="toneBtn" hidden>Tone</button>
   </div>
   <div id="sTone" class="tone" hidden></div>
@@ -125,9 +126,26 @@
   </div>
 </div>
 
+<!-- Chord shapes sheet -->
+<div id="shapes" class="shapes" hidden>
+  <div class="shbox" id="shBox">
+    <div class="shhead">
+      <div class="shtitle"><b id="shName"></b><span id="shSpell"></span></div>
+      <button class="btn" id="shClose">Close</button>
+    </div>
+    <div id="shSongWrap"><div class="lh">In this song</div><div id="shSong" class="chips"></div></div>
+    <div class="bar"><input id="shq" type="text" placeholder="Any chord, like Cm7" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" class="grow"></div>
+    <div id="shSets" class="chips"></div>
+    <div id="shNear" class="shnear" hidden><span id="shNearTxt"></span><button class="btn" id="shNearClear">Reset</button></div>
+    <div id="shGrid" class="shgrid"></div>
+    <p class="muted small">Small shapes only: 3 or 4 strings, 3 frets or less. Number = fret of the top row. Orange dot = root. Tap one to make it yours.</p>
+  </div>
+</div>
+
 <!-- Count-in overlay -->
 <div id="countin" class="countin" hidden><div id="ciNum"></div><div id="ciSub"></div></div>
 <div id="toast" hidden></div>
+<script src="chords.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

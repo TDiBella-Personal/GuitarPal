@@ -14,5 +14,6 @@ Type a chart like a chord sheet. A line starting with `#` is a section name. Lin
 
 - Swipe left/right or the big buttons at the bottom: next/previous song in the set.
 - Bluetooth page-turner pedals: Left/Right arrows change songs, PageUp/PageDown scroll.
+- Tap any chord on a Board or Notes chart (or the Shapes button) for small voicings: triads and 3 or 4 string shapes, 3 frets or less. Tap a shape to star it; the next chord sorts nearest to that spot on the neck. Shapes are computed in `chords.js`.
 - A-/A+ text size, -1/2 / +1/2 transpose (remembered per song).
 - The screen stays on while a chart is open.
