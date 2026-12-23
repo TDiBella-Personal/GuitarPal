@@ -44,7 +44,7 @@ input[type=search]{flex:1;font-size:19px}
 .row-item .meta{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
 .key{font-weight:750;font-size:15px;background:var(--card);border:1px solid var(--rule);border-radius:7px;padding:3px 8px;min-width:2.6em;text-align:center}
 .pill{font-size:11px;font-weight:750;text-transform:uppercase;letter-spacing:.04em;border-radius:6px;padding:3px 7px;color:#fff}
-.pill.new{background:var(--pill-new)}.pill.learning{background:var(--pill-learning)}.pill.ready{background:var(--pill-ready)}
+.pill.new{background:var(--st-new)}.pill.learning{background:var(--st-learning);color:#111}.pill.sight{background:var(--st-sight);color:#111}.pill.ready{background:var(--st-ready);color:#111}
 .band{font-size:12px;color:var(--mute);border:1px solid var(--rule);border-radius:6px;padding:2px 6px}
 .card{background:var(--card);border:1px solid var(--rule);border-radius:14px;padding:14px 16px;margin:12px 0}
 .card h3{margin:0 0 6px}
@@ -160,3 +160,16 @@ input[type=search]{flex:1;font-size:19px}
 .cd-x{fill:var(--mute);font-size:11px;text-anchor:middle}
 .cd-g{fill:var(--mute);font-size:8.5px;font-weight:700;text-anchor:middle}
 .cd-n{fill:var(--ink);font-size:12px;font-weight:800}
+/* status colors: gray untouched, amber in progress, blue sight-read, green memorized */
+:root{--st-new:#6b7280;--st-learning:#e0a12b;--st-sight:#4aa3ff;--st-ready:#3fb871}
+.row-item{box-shadow:inset 5px 0 0 transparent;padding-left:12px}
+.row-item.st-new{box-shadow:inset 5px 0 0 var(--st-new)}.row-item.st-learning{box-shadow:inset 5px 0 0 var(--st-learning)}
+.row-item.st-sight{box-shadow:inset 5px 0 0 var(--st-sight)}.row-item.st-ready{box-shadow:inset 5px 0 0 var(--st-ready)}
+.row-item.missing{box-shadow:none}
+.row-item .pill{white-space:nowrap}
+.chip[class*=stc-]::before{content:"";display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:7px;background:var(--st-ready)}
+.chip.stc-new::before{background:var(--st-new)}.chip.stc-learning::before{background:var(--st-learning)}.chip.stc-sight::before{background:var(--st-sight)}
+.chip.stc-live::before{background:linear-gradient(90deg,var(--st-sight) 50%,var(--st-ready) 50%)}
+.pill.big{border:0;font-size:14px;padding:8px 12px;border-radius:10px;min-height:40px}
+.stpick{align-items:center;padding:2px 0 8px}
+@media(max-width:560px){.row-item .pill{font-size:10px;padding:3px 5px}}

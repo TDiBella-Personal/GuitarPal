@@ -1,10 +1,12 @@
 /* GuitarPal: offline-first gig songbook. Songs sync from an encrypted library file and live in IndexedDB. */
 'use strict';
-const APP_VERSION = 'v2.6';
+const APP_VERSION = 'v2.7';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
-const STATUSES = ['new', 'learning', 'ready'];
-const STATUS_LABEL = {new: 'New', learning: 'Learning', ready: 'Ready'};
+// Status = how well Tom knows a song. Two of the four are OK on stage ("live-ready").
+const STATUSES = ['new', 'learning', 'sight', 'ready'];
+const STATUS_LABEL = {new: 'Untouched', learning: 'In progress', sight: 'Sight-read', ready: 'Memorized'};
+const LIVE = ['sight', 'ready'];
 const LIB_URL = 'data/library.enc';
 
 /* ---------- IndexedDB ---------- */
@@ -41,10 +43,18 @@ const DB = {
 /* ---------- State ---------- */
 const S = {
   songs: [], sets: [], meta: {}, keyRec: null,
-  tab: 'gig', band: 'All', status: 'All', q: '', sort: 'az', gq: '',
+  tab: 'gig', band: 'All', status: 'All', gStatus: 'All', q: '', sort: 'az', gq: '',
   cur: null, ctx: [], ctxIdx: -1, returnTo: 'gig', wake: null, urls: [],
 };
 const byId = id => S.songs.find(s => s.id === id);
+// A status changed on this device wins until the library's own status for that song changes.
+function stOf(s) {
+  const o = (S.meta.st || {})[s.id];
+  const base = STATUSES.includes(s.status) ? s.status : 'new';
+  return o && o.base === base && STATUSES.includes(o.v) ? o.v : base;
+}
+const isLive = s => LIVE.includes(stOf(s));
+const stMatch = (s, f) => f === 'All' || (f === 'live' ? isLive(s) : stOf(s) === f);
 const M = () => S.meta;
 const DEFAULTS = {theme: 'dark', fontSize: 24, keepAwake: true, ciBars: 2, ciSound: false, currentSet: '', tr: {}, view: {}, libUpdated: 0};
 async function saveMeta() { await DB.put('meta', {...S.meta, k: 'prefs'}); }
@@ -219,9 +229,10 @@ function searchSongs(list, q) {
 /* ---------- Rows ---------- */
 function songRow(s, n, cls = '') {
   const k = (M().tr || {})[s.id] || 0;
-  return `<li class="row-item ${cls}" data-id="${s.id}"><span class="n">${n}</span>
+  const st = stOf(s);
+  return `<li class="row-item st-${st} ${cls}" data-id="${s.id}"><span class="n">${n}</span>
     <span><span class="t">${esc(s.title)}</span><span class="a">${esc(s.artist || '')}</span></span>
-    <span class="meta">${s.status && s.status !== 'ready' ? `<span class="pill ${s.status}">${STATUS_LABEL[s.status]}</span>` : ''}${s.key ? `<span class="key">${esc(trKey(s.key, k))}</span>` : ''}</span></li>`;
+    <span class="meta"><span class="pill ${st}">${STATUS_LABEL[st]}</span>${s.key ? `<span class="key">${esc(trKey(s.key, k))}</span>` : ''}</span></li>`;
 }
 function missingRow(title, n, note) {
   return `<li class="row-item missing"><span class="n">${n}</span><span><span class="t">${esc(title)}</span><span class="a">${esc(note || 'Not in your songbook yet')}</span></span><span></span></li>`;
@@ -239,7 +250,8 @@ function renderGig() {
     $('restHead').hidden = true; $('gigRest').innerHTML = '';
     return;
   }
-  const set = curSet(), q = S.gq;
+  const set = curSet(), q = S.gq, gf = S.gStatus;
+  $('gigChips').innerHTML = statusChipsHTML(gf);
   const inSet = new Set(setSongIds(set));
   if (set) {
     let n = 0;
@@ -253,9 +265,11 @@ function renderGig() {
       si++;
       return {s: byId(x), n, si};
     });
-    const shown = q ? items.filter(it => it.s ? matchScore(it.s, norm(q).trim()) : !it.brk && norm(it.miss || it.slot).includes(norm(q))) : items;
+    const filtered = gf === 'All' ? items : items.filter(it => it.brk || (it.s && stMatch(it.s, gf)));
+    const live = items.filter(it => it.s && isLive(it.s)).length;
+    const shown = q ? filtered.filter(it => it.s ? matchScore(it.s, norm(q).trim()) : !it.brk && norm(it.miss || it.slot).includes(norm(q))) : filtered;
     const curId = S.ctx[S.ctxIdx];
-    $('setHead').innerHTML = `<b>${esc(set.name)}</b> &middot; ${n} songs`;
+    $('setHead').innerHTML = `<b>${esc(set.name)}</b> &middot; ${n} songs &middot; ${live} live-ready`;
     $('gigSet').innerHTML = shown.map(it => {
       if (it.brk) return `<li class="brk">${esc(it.brk)}</li>`;
       if (it.slot) return `<li class="row-item missing slot"><span class="n">${it.n}</span><span><span class="t">${esc(it.slot)}</span><span class="a">${esc(it.note || 'Your pick: tap a song below')}</span></span><span></span></li>`;
@@ -266,7 +280,7 @@ function renderGig() {
   } else {
     $('setHead').hidden = true; $('gigSet').hidden = true;
   }
-  const rest = searchSongs(S.songs.filter(s => !inSet.has(s.id)), q);
+  const rest = searchSongs(S.songs.filter(s => !inSet.has(s.id) && stMatch(s, gf)), q);
   $('restHead').hidden = false;
   $('restHead').textContent = set ? `Not in this set (${rest.length})` : `All songs (${rest.length})`;
   $('gigRest').innerHTML = rest.map((s, i) => songRow(s, i + 1)).join('') || '<li class="empty">Nothing matches.</li>';
@@ -274,23 +288,27 @@ function renderGig() {
 
 /* ---------- Library ---------- */
 function libFiltered() {
-  let list = S.songs.filter(s => (S.band === 'All' || (s.bands || []).includes(S.band)) && (S.status === 'All' || s.status === S.status));
+  let list = S.songs.filter(s => (S.band === 'All' || (s.bands || []).includes(S.band)) && stMatch(s, S.status));
   list = searchSongs(list, S.q);
   if (!S.q.trim()) {
     const by = {
       az: (a, b) => sortKey(a).localeCompare(sortKey(b)),
       artist: (a, b) => (a.artist || '').localeCompare(b.artist || '') || sortKey(a).localeCompare(sortKey(b)),
       key: (a, b) => (a.key || '~').localeCompare(b.key || '~') || sortKey(a).localeCompare(sortKey(b)),
-      status: (a, b) => STATUSES.indexOf(a.status) - STATUSES.indexOf(b.status) || sortKey(a).localeCompare(sortKey(b)),
+      status: (a, b) => STATUSES.indexOf(stOf(b)) - STATUSES.indexOf(stOf(a)) || sortKey(a).localeCompare(sortKey(b)),
     }[S.sort];
     list.sort(by);
   }
   return list;
 }
+function statusChipsHTML(cur) {
+  return [['All', 'Any status'], ['live', 'Live-ready'], ...STATUSES.map(st => [st, STATUS_LABEL[st]])]
+    .map(([id, label]) => `<button class="chip ${cur === id ? 'on' : ''} ${id === 'All' ? '' : 'stc-' + id}" data-status="${id}">${label}</button>`).join('');
+}
 function renderLibrary() {
   const bands = ['All', ...new Set(S.songs.flatMap(s => s.bands || []))];
   $('bandChips').innerHTML = bands.map(b => `<button class="chip ${S.band === b ? 'on' : ''}" data-band="${esc(b)}">${esc(b)}</button>`).join('');
-  $('statusChips').innerHTML = ['All', ...STATUSES].map(st => `<button class="chip ${S.status === st ? 'on' : ''}" data-status="${st}">${st === 'All' ? 'Any status' : STATUS_LABEL[st]}</button>`).join('');
+  $('statusChips').innerHTML = statusChipsHTML(S.status);
   const list = libFiltered();
   $('count').textContent = `${list.length} of ${S.songs.length}`;
   $('songList').innerHTML = list.map((s, i) => songRow(s, i + 1)).join('') || '<li class="empty">Nothing matches.</li>';
@@ -378,6 +396,10 @@ async function renderSong() {
   $('sTempo').classList.toggle('unset', !bpm);
   TAP.times = [];
   $('sFeel').textContent = [s.feel, s.meter && s.meter !== 4 ? `${s.meter}/4` : ''].filter(Boolean).join(' · ');
+  const st = stOf(s);
+  $('sStatus').className = 'pill big ' + st; $('sStatus').textContent = STATUS_LABEL[st];
+  $('stPick').hidden = true;
+  $('stPick').innerHTML = STATUSES.map(x => `<button class="chip stc-${x} ${x === st ? 'on' : ''}" data-st="${x}">${STATUS_LABEL[x]}</button>`).join('') + '<span class="muted small">Sight-read and Memorized count as live-ready.</span>';
   $('tVal').textContent = k ? (k > 0 ? '+' : '') + k : '0';
   $('sNotes').textContent = s.notes || '';
   $('toneBtn').hidden = !s.tone; $('sTone').hidden = true; $('sTone').textContent = s.tone || '';
@@ -697,6 +719,15 @@ function wire() {
   const fs = async d => { M().fontSize = Math.max(14, Math.min(48, +M().fontSize + d)); await saveMeta(); applyTheme(); };
   $('fUp').onclick = () => fs(2); $('fDown').onclick = () => fs(-2);
   $('toneBtn').onclick = () => { $('sTone').hidden = !$('sTone').hidden; };
+  // Status: tap the pill on a chart to change it on this device
+  $('gigChips').onclick = e => { const b = e.target.closest('[data-status]'); if (b) { S.gStatus = b.dataset.status; renderGig(); } };
+  $('sStatus').onclick = () => { $('stPick').hidden = !$('stPick').hidden; };
+  $('stPick').onclick = async e => {
+    const b = e.target.closest('[data-st]'), s = byId(S.cur); if (!b || !s) return;
+    const base = STATUSES.includes(s.status) ? s.status : 'new', m = {...(M().st || {})};
+    if (b.dataset.st === base) delete m[s.id]; else m[s.id] = {v: b.dataset.st, base};
+    M().st = m; await saveMeta(); renderSong();
+  };
   // Chord shapes
   $('sBody').addEventListener('click', e => { const c = e.target.closest('[data-ch]'); if (c) openShapes(c.dataset.ch); });
   $('shapesBtn').onclick = () => openShapes('');

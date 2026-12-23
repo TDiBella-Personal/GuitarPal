@@ -31,6 +31,7 @@
     <input id="gq" type="search" placeholder="Find a song" autocomplete="off" autocorrect="off" spellcheck="false">
   </div>
   <div class="bar small"><label class="grow">Set <select id="setPick"></select></label></div>
+  <div class="chips" id="gigChips"></div>
   <h3 class="lh" id="setHead"></h3>
   <ol id="gigSet" class="list"></ol>
   <h3 class="lh" id="restHead">Not in this set</h3>
@@ -97,9 +98,11 @@
     <div class="hfacts">
       <span id="sKey" class="hk"></span>
       <button id="sTempo" class="tempo" type="button"></button>
+      <button id="sStatus" class="pill big" type="button" aria-label="Change status"></button>
       <span id="sFeel" class="feel"></span>
     </div>
   </div>
+  <div id="stPick" class="chips stpick" hidden></div>
   <div class="tools">
     <div class="seg" id="viewSeg"></div>
     <span class="grow"></span>
