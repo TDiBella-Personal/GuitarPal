@@ -1,0 +1,793 @@
+/* GuitarPal: offline-first gig songbook. Songs sync from an encrypted library file and live in IndexedDB. */
+'use strict';
+const APP_VERSION = 'v2.7';
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+// Status = how well Tom knows a song. Two of the four are OK on stage ("live-ready").
+const STATUSES = ['new', 'learning', 'sight', 'ready'];
+const STATUS_LABEL = {new: 'Untouched', learning: 'In progress', sight: 'Sight-read', ready: 'Memorized'};
+const LIVE = ['sight', 'ready'];
+const LIB_URL = 'data/library.enc';
+
+/* ---------- IndexedDB ---------- */
+const DB = {
+  db: null,
+  open() {
+    return new Promise((res, rej) => {
+      const r = indexedDB.open('guitarpal', 1);
+      r.onupgradeneeded = () => {
+        const d = r.result;
+        for (const s of ['songs', 'sets', 'images']) if (!d.objectStoreNames.contains(s)) d.createObjectStore(s, {keyPath: 'id'});
+        if (!d.objectStoreNames.contains('meta')) d.createObjectStore('meta', {keyPath: 'k'});
+      };
+      r.onsuccess = () => { this.db = r.result; res(); };
+      r.onerror = () => rej(r.error);
+    });
+  },
+  req(store, mode, fn) {
+    return new Promise((res, rej) => {
+      const t = this.db.transaction(store, mode);
+      let out; const r = fn(t.objectStore(store));
+      if (r && 'onsuccess' in r) r.onsuccess = () => { out = r.result; };
+      t.oncomplete = () => res(out);
+      t.onerror = () => rej(t.error);
+      t.onabort = () => rej(t.error);
+    });
+  },
+  all(store) { return this.req(store, 'readonly', s => s.getAll()); },
+  get(store, id) { return this.req(store, 'readonly', s => s.get(id)); },
+  put(store, v) { return this.req(store, 'readwrite', s => { s.put(v); }); },
+  replace(store, items) { return this.req(store, 'readwrite', s => { s.clear(); for (const v of items) s.put(v); }); },
+};
+
+/* ---------- State ---------- */
+const S = {
+  songs: [], sets: [], meta: {}, keyRec: null,
+  tab: 'gig', band: 'All', status: 'All', gStatus: 'All', q: '', sort: 'az', gq: '',
+  cur: null, ctx: [], ctxIdx: -1, returnTo: 'gig', wake: null, urls: [],
+};
+const byId = id => S.songs.find(s => s.id === id);
+// A status changed on this device wins until the library's own status for that song changes.
+function stOf(s) {
+  const o = (S.meta.st || {})[s.id];
+  const base = STATUSES.includes(s.status) ? s.status : 'new';
+  return o && o.base === base && STATUSES.includes(o.v) ? o.v : base;
+}
+const isLive = s => LIVE.includes(stOf(s));
+const stMatch = (s, f) => f === 'All' || (f === 'live' ? isLive(s) : stOf(s) === f);
+const M = () => S.meta;
+const DEFAULTS = {theme: 'dark', fontSize: 24, keepAwake: true, ciBars: 2, ciSound: false, currentSet: '', tr: {}, view: {}, libUpdated: 0};
+async function saveMeta() { await DB.put('meta', {...S.meta, k: 'prefs'}); }
+
+/* ---------- Chords + transpose ---------- */
+const CHORD_RE = /^\(?[A-G][#b♯♭]?(?:maj|min|dim|aug|sus|add|m|M|°|ø|\+|-|\d|b|#|\(|\)|\^)*(?:\/[A-G][#b♯♭]?)?\)?\*?$/;
+const FILLER = /^(\||\|\||x\d+|\d+x|-+|\/|N\.?C\.?|\(|\)|\.+|:\||\|:|%)$/i;
+function isChordLine(line) {
+  const toks = line.replace(/\([^)]*[a-z]{3}[^)]*\)/g, '').trim().split(/\s+/).filter(Boolean);
+  if (!toks.length) return false;
+  let chords = 0;
+  for (const t of toks) {
+    const bare = t.replace(/^\|+|\|+$/g, '');
+    if (!bare || FILLER.test(bare)) continue;
+    if (CHORD_RE.test(bare)) { chords++; continue; }
+    return false;
+  }
+  return chords > 0;
+}
+const NOTES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+const IDX = {C: 0, 'B#': 0, 'C#': 1, Db: 1, D: 2, 'D#': 3, Eb: 3, E: 4, Fb: 4, F: 5, 'E#': 5, 'F#': 6, Gb: 6, G: 7, 'G#': 8, Ab: 8, A: 9, 'A#': 10, Bb: 10, B: 11, Cb: 11};
+function trNote(n, k) {
+  n = n.replace('♯', '#').replace('♭', 'b');
+  return n in IDX ? NOTES[(IDX[n] + k + 120) % 12] : n;
+}
+function trChord(tok, k) {
+  if (!k) return tok;
+  return tok.replace(/([A-G][#b♯♭]?)/g, (m, r, off, str) => {
+    const prev = str[off - 1];
+    return (off === 0 || prev === '/' || prev === '(' || prev === '|') ? trNote(r, k) : m;
+  });
+}
+function trLine(line, k) {
+  if (!k) return line;
+  let out = '';
+  const re = /\S+/g; let m;
+  while ((m = re.exec(line))) {
+    let pos = m.index;
+    if (out.length && out.length > pos - 1) pos = out.length + 1;
+    out = out.padEnd(pos, ' ') + trChord(m[0], k);
+  }
+  return out;
+}
+function trKey(key, k) {
+  if (!k || !key) return key;
+  return key.replace(/(^|[\s/>(])([A-G][#b♯♭]?)/g, (m, pre, r) => pre + trNote(r, k));
+}
+
+/* ---------- Lyrics / tab view ---------- */
+function renderLyrics(text, k) {
+  return '<div class="chart">' + text.replace(/\r/g, '').split('\n').map(line => {
+    const t = line.trim();
+    if (/^#/.test(t)) return `<span class="sh">${esc(t.replace(/^#+\s*/, ''))}</span>`;
+    if (/^\[[^\]]+\]$/.test(t)) return `<span class="sh">${esc(t.slice(1, -1))}</span>`;
+    if (isChordLine(line)) return `<span class="ln cl">${trLine(line, k).split(/(\s+)/).map(tok => {
+      const bare = tok.replace(/^\|+|\|+$/g, '');
+      return bare && CHORD_RE.test(bare) && CH.parse(bare) ? `<span class="tc" data-ch="${esc(bare)}">${esc(tok)}</span>` : esc(tok);
+    }).join('')}</span>`;
+    return `<span class="ln">${esc(line) || ' '}</span>`;
+  }).join('') + '</div>';
+}
+
+/* ---------- Whiteboard view ----------
+  form: Intro, A, A, B; Solo, B x2, Tag      roadmap column (";" = gap)
+  # Verse [2x] "When marimba..."             section row, repeat badge, cue
+  Em7b5:2 A7:2 | Dm:4 | Dm:"1 (2)+"          chord:beats (default 4) or chord:"push count"
+  [1] A7:4 [2] Dm:2 "stop"                    endings, inline notes
+  > Keys only first time                      note under the row
+*/
+function parseBoard(text) {
+  const out = {form: [], secs: []};
+  let cur = null;
+  for (const raw of text.replace(/\r/g, '').split('\n')) {
+    const t = raw.trim();
+    if (!t) continue;
+    if (/^form:/i.test(t)) {
+      t.slice(5).split(';').forEach((grp, gi) => {
+        if (gi) out.form.push('');
+        grp.split(',').map(x => x.trim()).filter(Boolean).forEach(x => out.form.push(x));
+      });
+      continue;
+    }
+    if (t.startsWith('#')) {
+      let h = t.replace(/^#+\s*/, ''), rep = '', cue = '';
+      h = h.replace(/\[([^\]]+)\]/g, (m, x) => { rep = x; return ''; });
+      h = h.replace(/"([^"]*)"/g, (m, x) => { cue = x; return ''; });
+      cur = {name: h.trim(), rep, cue, lines: []};
+      out.secs.push(cur);
+      continue;
+    }
+    if (!cur) { cur = {name: '', rep: '', cue: '', lines: []}; out.secs.push(cur); }
+    if (t.startsWith('>')) { cur.lines.push({note: t.slice(1).trim()}); continue; }
+    const toks = [];
+    for (const m of t.matchAll(/(\S+?:"[^"]*")|"([^"]*)"|(\S+)/g)) {
+      if (m[2] !== undefined) { toks.push({type: 'inl', text: m[2]}); continue; }
+      const w = m[1] || m[3];
+      if (/^\|+$/.test(w)) toks.push({type: 'bar'});
+      else if (/^(\d+x|x\d+)$/i.test(w)) toks.push({type: 'rep', text: w.toLowerCase().replace(/^x(\d+)$/, '$1x')});
+      else if (/^\[\d+\.?\]$/.test(w)) toks.push({type: 'end', text: w.replace(/[[\].]/g, '')});
+      else {
+        const i = w.indexOf(':');
+        const name = i > 0 ? w.slice(0, i) : w;
+        let spec = i > 0 ? w.slice(i + 1) : '4';
+        spec = spec.replace(/^"|"$/g, '');
+        toks.push(/^\d+$/.test(spec) ? {type: 'ch', name, beats: +spec} : {type: 'ch', name, count: spec});
+      }
+    }
+    cur.lines.push({toks});
+  }
+  return out;
+}
+function chordHTML(name, k) {
+  if (/^(N\.?C\.?|%|-)$/i.test(name)) return esc(name);
+  const n = trChord(name, k);
+  const m = n.match(/^([A-G])([#b]?)(.*?)(?:\/([A-G][#b]?))?$/);
+  if (!m) return esc(n);
+  const acc = m[2] === '#' ? '♯' : m[2] === 'b' ? '♭' : '';
+  let q = m[3];
+  let minor = '';
+  const mm = q.match(/^(m(?!aj))(.*)$/);
+  if (mm) { minor = 'm'; q = mm[2]; }
+  q = q.replace(/b(?=\d)/g, '♭').replace(/#(?=\d)/g, '♯');
+  return esc(m[1]) + acc + minor + (q ? `<sup>${esc(q)}</sup>` : '') + (m[4] ? `<sub>/${esc(m[4].replace('#', '♯').replace(/b$/, '♭'))}</sub>` : '');
+}
+function ticksHTML(n) {
+  let h = '';
+  for (let g = 0; g < n; g += 4) h += '<span class="tg">' + '<i></i>'.repeat(Math.min(4, n - g)) + '</span>';
+  return `<span class="tk">${h}</span>`;
+}
+function renderBoard(text, k) {
+  const b = parseBoard(text);
+  const rows = b.secs.map(sec => {
+    const head = (sec.name || sec.rep || sec.cue) ? `<div class="sec-h"><span class="sec-name">${esc(sec.name)}</span>${sec.rep ? `<span class="rep">${esc(sec.rep)}</span>` : ''}${sec.cue ? `<span class="sec-cue">${esc(sec.cue)}</span>` : ''}</div>` : '';
+    const lines = sec.lines.map(l => {
+      if (l.note !== undefined) return `<div class="rn">${esc(l.note)}</div>`;
+      return '<div class="line">' + l.toks.map(t => {
+        if (t.type === 'bar') return '<span class="bl"></span>';
+        if (t.type === 'rep') return `<span class="rep">${esc(t.text)}</span>`;
+        if (t.type === 'end') return `<span class="end">${esc(t.text)}.</span>`;
+        if (t.type === 'inl') return `<span class="inl">${esc(t.text)}</span>`;
+        return `<span class="ch"${/^(N\.?C\.?|%|-)$/i.test(t.name) ? '' : ` data-ch="${esc(trChord(t.name, k))}"`}><span class="cn">${chordHTML(t.name, k)}</span>${t.count !== undefined ? `<span class="cnt">${esc(t.count)}</span>` : ticksHTML(t.beats)}</span>`;
+      }).join('') + '</div>';
+    }).join('');
+    return `<div class="sec">${head}${lines}</div>`;
+  }).join('');
+  const form = b.form.length ? `<aside class="form"><h4>Form</h4><ol>${b.form.map(f => {
+    if (!f) return '<li class="gap"></li>';
+    const m = f.match(/^(.*?)\s+((?:\d+x|x\d+))$/i);
+    return m ? `<li>${esc(m[1])}<span class="x">${esc(m[2].replace(/^x(\d+)$/i, '$1x'))}</span></li>` : `<li>${esc(f)}</li>`;
+  }).join('')}</ol></aside>` : '';
+  return `<div class="wb"><div class="wb-rows">${rows}</div>${form}</div>`;
+}
+
+/* ---------- Search ---------- */
+const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[’'".,()!?-]/g, '');
+const sortKey = s => norm(s.title).replace(/^(the|a|an) /, '');
+function matchScore(s, q) {
+  if (!q) return 1;
+  const title = norm(s.title), all = title + ' ' + norm(s.artist) + ' ' + norm((s.tags || []).join(' '));
+  const words = all.split(/\s+/);
+  const qs = q.split(/\s+/).filter(Boolean);
+  if (!qs.every(w => words.some(x => x.startsWith(w)) || title.includes(w))) return 0;
+  if (title.startsWith(q) || sortKey(s).startsWith(q)) return 3;
+  if (title.split(/\s+/).some(x => x.startsWith(qs[0]))) return 2;
+  return 1;
+}
+function searchSongs(list, q) {
+  q = norm(q).trim();
+  return list.map(s => [s, matchScore(s, q)]).filter(x => x[1]).sort((a, b) => b[1] - a[1] || sortKey(a[0]).localeCompare(sortKey(b[0]))).map(x => x[0]);
+}
+
+/* ---------- Rows ---------- */
+function songRow(s, n, cls = '') {
+  const k = (M().tr || {})[s.id] || 0;
+  const st = stOf(s);
+  return `<li class="row-item st-${st} ${cls}" data-id="${s.id}"><span class="n">${n}</span>
+    <span><span class="t">${esc(s.title)}</span><span class="a">${esc(s.artist || '')}</span></span>
+    <span class="meta"><span class="pill ${st}">${STATUS_LABEL[st]}</span>${s.key ? `<span class="key">${esc(trKey(s.key, k))}</span>` : ''}</span></li>`;
+}
+function missingRow(title, n, note) {
+  return `<li class="row-item missing"><span class="n">${n}</span><span><span class="t">${esc(title)}</span><span class="a">${esc(note || 'Not in your songbook yet')}</span></span><span></span></li>`;
+}
+
+/* ---------- Gig ---------- */
+const curSet = () => S.sets.find(x => x.id === M().currentSet) || null;
+const setSongIds = set => (set ? set.songs : []).filter(x => typeof x === 'string' && byId(x));
+function renderGig() {
+  const sets = [...S.sets].sort((a, b) => (b.date || '').localeCompare(a.date || '') || a.name.localeCompare(b.name));
+  $('setPick').innerHTML = '<option value="">No set, all songs</option>' + sets.map(x => `<option value="${x.id}" ${x.id === M().currentSet ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
+  if (!S.songs.length) {
+    $('setHead').textContent = '';
+    $('gigSet').innerHTML = `<li class="empty">${S.keyRec ? 'No songs yet. Connect to WiFi and check for updates.' : 'Your songbook is locked on this device.'}<br><button class="btn primary" data-go="settings">${S.keyRec ? 'Check for updates' : 'Unlock it'}</button></li>`;
+    $('restHead').hidden = true; $('gigRest').innerHTML = '';
+    return;
+  }
+  const set = curSet(), q = S.gq, gf = S.gStatus;
+  $('gigChips').innerHTML = statusChipsHTML(gf);
+  const inSet = new Set(setSongIds(set));
+  if (set) {
+    let n = 0;
+    // set entries: song id, {title} not in songbook, {slot} open pick, {brk} set divider
+    let si = -1;
+    const items = set.songs.map((x, pos) => {
+      if (x && x.brk) return {brk: x.brk};
+      n++;
+      if (x && x.slot) return {slot: x.slot, note: x.note, n};
+      if (typeof x !== 'string' || !byId(x)) return {miss: typeof x === 'string' ? x : x.title, note: x.note, n};
+      si++;
+      return {s: byId(x), n, si};
+    });
+    const filtered = gf === 'All' ? items : items.filter(it => it.brk || (it.s && stMatch(it.s, gf)));
+    const live = items.filter(it => it.s && isLive(it.s)).length;
+    const shown = q ? filtered.filter(it => it.s ? matchScore(it.s, norm(q).trim()) : !it.brk && norm(it.miss || it.slot).includes(norm(q))) : filtered;
+    const curId = S.ctx[S.ctxIdx];
+    $('setHead').innerHTML = `<b>${esc(set.name)}</b> &middot; ${n} songs &middot; ${live} live-ready`;
+    $('gigSet').innerHTML = shown.map(it => {
+      if (it.brk) return `<li class="brk">${esc(it.brk)}</li>`;
+      if (it.slot) return `<li class="row-item missing slot"><span class="n">${it.n}</span><span><span class="t">${esc(it.slot)}</span><span class="a">${esc(it.note || 'Your pick: tap a song below')}</span></span><span></span></li>`;
+      if (it.miss) return missingRow(it.miss, it.n, it.note);
+      return songRow(it.s, it.n, S.ctxKind === 'set' && S.ctxIdx === it.si && it.s.id === curId ? 'cur' : '').replace('<li ', `<li data-si="${it.si}" `);
+    }).join('') || '<li class="empty">No match in this set.</li>';
+    $('setHead').hidden = false; $('gigSet').hidden = false;
+  } else {
+    $('setHead').hidden = true; $('gigSet').hidden = true;
+  }
+  const rest = searchSongs(S.songs.filter(s => !inSet.has(s.id) && stMatch(s, gf)), q);
+  $('restHead').hidden = false;
+  $('restHead').textContent = set ? `Not in this set (${rest.length})` : `All songs (${rest.length})`;
+  $('gigRest').innerHTML = rest.map((s, i) => songRow(s, i + 1)).join('') || '<li class="empty">Nothing matches.</li>';
+}
+
+/* ---------- Library ---------- */
+function libFiltered() {
+  let list = S.songs.filter(s => (S.band === 'All' || (s.bands || []).includes(S.band)) && stMatch(s, S.status));
+  list = searchSongs(list, S.q);
+  if (!S.q.trim()) {
+    const by = {
+      az: (a, b) => sortKey(a).localeCompare(sortKey(b)),
+      artist: (a, b) => (a.artist || '').localeCompare(b.artist || '') || sortKey(a).localeCompare(sortKey(b)),
+      key: (a, b) => (a.key || '~').localeCompare(b.key || '~') || sortKey(a).localeCompare(sortKey(b)),
+      status: (a, b) => STATUSES.indexOf(stOf(b)) - STATUSES.indexOf(stOf(a)) || sortKey(a).localeCompare(sortKey(b)),
+    }[S.sort];
+    list.sort(by);
+  }
+  return list;
+}
+function statusChipsHTML(cur) {
+  return [['All', 'Any status'], ['live', 'Live-ready'], ...STATUSES.map(st => [st, STATUS_LABEL[st]])]
+    .map(([id, label]) => `<button class="chip ${cur === id ? 'on' : ''} ${id === 'All' ? '' : 'stc-' + id}" data-status="${id}">${label}</button>`).join('');
+}
+function renderLibrary() {
+  const bands = ['All', ...new Set(S.songs.flatMap(s => s.bands || []))];
+  $('bandChips').innerHTML = bands.map(b => `<button class="chip ${S.band === b ? 'on' : ''}" data-band="${esc(b)}">${esc(b)}</button>`).join('');
+  $('statusChips').innerHTML = statusChipsHTML(S.status);
+  const list = libFiltered();
+  $('count').textContent = `${list.length} of ${S.songs.length}`;
+  $('songList').innerHTML = list.map((s, i) => songRow(s, i + 1)).join('') || '<li class="empty">Nothing matches.</li>';
+}
+
+/* ---------- Sets ---------- */
+function renderSets() {
+  const sets = [...S.sets].sort((a, b) => (b.date || '').localeCompare(a.date || '') || a.name.localeCompare(b.name));
+  $('setList').innerHTML = sets.map((x, i) => {
+    const miss = x.songs.filter(y => (typeof y === 'string' && !byId(y)) || (y && y.title)).length;
+    const cnt = x.songs.filter(y => !(y && y.brk)).length;
+    return `<li class="row-item ${x.id === M().currentSet ? 'cur' : ''}" data-set="${x.id}"><span class="n">${i + 1}</span>
+      <span><span class="t">${esc(x.name)}</span><span class="a">${cnt} songs${x.date ? ' &middot; ' + esc(x.date) : ''}${miss ? ` &middot; ${miss} not in songbook` : ''}</span></span>
+      <span class="meta">${x.id === M().currentSet ? '<span class="pill ready">Tonight</span>' : ''}</span></li>`;
+  }).join('') || '<li class="empty">No sets yet.</li>';
+}
+
+/* ---------- Settings ---------- */
+function fmtTime(ms) { return ms ? new Date(ms).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'}) : 'never'; }
+function renderSettings() {
+  const m = M();
+  $('syncStatus').textContent = S.keyRec
+    ? `Unlocked. ${S.songs.length} songs and ${S.sets.length} sets on this device, updated ${fmtTime(m.libUpdated)}.`
+    : 'Locked. Your charts are not on this device yet.';
+  $('unlockBox').hidden = !!S.keyRec;
+  $('syncBtn').hidden = !S.keyRec;
+  $('theme').value = m.theme;
+  $('fontSize').innerHTML = [16, 18, 20, 22, 24, 26, 28, 32, 36, 40].map(n => `<option value="${n}" ${+m.fontSize === n ? 'selected' : ''}>${n}</option>`).join('');
+  $('keepAwake').checked = !!m.keepAwake;
+  $('ciBars').value = String(m.ciBars);
+  $('ciSound').checked = !!m.ciSound;
+  $('ver').textContent = `GuitarPal ${APP_VERSION}`;
+}
+
+/* ---------- Tabs ---------- */
+function show(tab) {
+  S.tab = tab;
+  for (const v of ['gig', 'library', 'sets', 'settings', 'song']) $('v-' + v).hidden = v !== tab;
+  $('top').hidden = tab === 'song';
+  document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+  if (tab !== 'song') { releaseWake(); stopCount(); closeShapes(); }
+  ({gig: renderGig, library: renderLibrary, sets: renderSets, settings: renderSettings}[tab] || (() => {}))();
+  window.scrollTo(0, 0);
+}
+
+/* ---------- Song view ---------- */
+function applyTheme() {
+  document.documentElement.dataset.theme = M().theme;
+  document.documentElement.style.setProperty('--cfs', M().fontSize + 'px');
+}
+function openSong(id, ctx, idx, kind) {
+  if (ctx) { S.ctx = ctx; S.ctxIdx = idx; S.ctxKind = kind; }
+  S.cur = id;
+  if (S.tab !== 'song') S.returnTo = S.tab;
+  show('song');
+  renderSong();
+  requestWake();
+}
+function views(s) {
+  const v = [];
+  if (s.board) v.push(['board', 'Board']);
+  if (s.lyrics) v.push(['lyrics', 'Lyrics']);
+  if (s.chart) v.push(['text', 'Notes']);
+  if ((s.pages || []).length) v.push(['pages', 'PDF']);
+  return v;
+}
+function navTargets() {
+  const {ctx, ctxIdx, cur} = S;
+  if (!ctx.length) return [null, null];
+  if (ctx[ctxIdx] === cur) return [ctx[ctxIdx - 1] || null, ctx[ctxIdx + 1] || null];
+  return [ctx[ctxIdx] || null, ctx[ctxIdx + 1] || ctx[0] || null]; // audible: back to where we were, or on to the next
+}
+async function renderSong() {
+  const s = byId(S.cur); if (!s) return show('gig');
+  const k = (M().tr || {})[s.id] || 0;
+  $('sTitle').textContent = s.title;
+  $('sSub').textContent = [s.artist, (s.bands || []).join(', ')].filter(Boolean).join(' · ');
+  $('sStart').textContent = s.start || '';
+  const key = trKey(s.key || '', k);
+  $('sKey').innerHTML = key ? `${esc(key)}${s.capo ? `<small>Capo ${esc(s.capo)}</small>` : ''}${k ? `<small>(${k > 0 ? '+' : ''}${k})</small>` : ''}` : (s.capo ? `<small>Capo ${esc(s.capo)}</small>` : '');
+  $('sKey').hidden = !key && !s.capo;
+  const bpm = songBpm(s);
+  const approx = s.tempoApprox && !(M().bpm || {})[s.id];
+  $('sTempo').textContent = bpm ? `♩ ${approx ? '~' : ''}${bpm}` : 'Tap tempo';
+  $('sTempo').classList.toggle('unset', !bpm);
+  TAP.times = [];
+  $('sFeel').textContent = [s.feel, s.meter && s.meter !== 4 ? `${s.meter}/4` : ''].filter(Boolean).join(' · ');
+  const st = stOf(s);
+  $('sStatus').className = 'pill big ' + st; $('sStatus').textContent = STATUS_LABEL[st];
+  $('stPick').hidden = true;
+  $('stPick').innerHTML = STATUSES.map(x => `<button class="chip stc-${x} ${x === st ? 'on' : ''}" data-st="${x}">${STATUS_LABEL[x]}</button>`).join('') + '<span class="muted small">Sight-read and Memorized count as live-ready.</span>';
+  $('tVal').textContent = k ? (k > 0 ? '+' : '') + k : '0';
+  $('sNotes').textContent = s.notes || '';
+  $('toneBtn').hidden = !s.tone; $('sTone').hidden = true; $('sTone').textContent = s.tone || '';
+  const vs = views(s);
+  let v = (M().view || {})[s.id];
+  if (!vs.some(x => x[0] === v)) v = vs.length ? vs[0][0] : '';
+  $('viewSeg').innerHTML = vs.length > 1 ? vs.map(([id, label]) => `<button data-view="${id}" class="${id === v ? 'on' : ''}">${label}</button>`).join('') : '';
+  S.urls.forEach(u => URL.revokeObjectURL(u)); S.urls = [];
+  if (v === 'board') $('sBody').innerHTML = renderBoard(s.board, k);
+  else if (v === 'lyrics') $('sBody').innerHTML = renderLyrics(s.lyrics, k);
+  else if (v === 'text') $('sBody').innerHTML = renderLyrics(s.chart, k);
+  else if (v === 'pages') {
+    $('sBody').innerHTML = '<div class="pages"></div>';
+    const box = $('sBody').firstChild;
+    for (const pid of s.pages) {
+      const img = await DB.get('images', pid);
+      if (!img || S.cur !== s.id) continue;
+      const u = URL.createObjectURL(img.blob); S.urls.push(u);
+      box.insertAdjacentHTML('beforeend', `<img src="${u}" alt="">`);
+    }
+  } else $('sBody').innerHTML = `<p class="empty">Chart not loaded yet.${s.key ? ` Key ${esc(s.key)}${s.capo ? ', capo ' + esc(s.capo) : ''}.` : ''}</p>`;
+  const [p, n] = navTargets();
+  $('sPrev').disabled = !p; $('sNext').disabled = !n;
+  $('sPrevName').textContent = p ? byId(p).title : '';
+  $('sNextName').textContent = n ? byId(n).title : '';
+  const inCtx = S.ctx[S.ctxIdx] === S.cur;
+  $('sPos').textContent = !S.ctx.length ? '' : inCtx ? `${S.ctxIdx + 1} / ${S.ctx.length}` : 'Audible';
+  window.scrollTo(0, 0);
+}
+function step(dir) {
+  const [p, n] = navTargets();
+  const target = dir < 0 ? p : n;
+  if (!target) return;
+  // index math, not indexOf: a song can be in a set twice
+  const inCtx = S.ctx[S.ctxIdx] === S.cur;
+  S.ctxIdx = inCtx ? S.ctxIdx + dir : (dir < 0 ? S.ctxIdx : (S.ctx[S.ctxIdx + 1] ? S.ctxIdx + 1 : 0));
+  if (S.ctx[S.ctxIdx] !== target) S.ctxIdx = S.ctx.indexOf(target);
+  S.cur = target;
+  stopCount();
+  renderSong();
+}
+
+/* ---------- Chord shapes pop-up ----------
+  Tap a chord on a Board or Notes chart (or the Shapes button) to see small voicings for it.
+  Tap a shape to make it yours for that chord: it gets a star, shows first next time,
+  and the next chord you open is sorted by how close it is to that spot on the neck. */
+const SH = {name: '', anchor: null};
+function songChords(s, k) {
+  const out = [], add = n => { const c = CH.parse(trChord(n, k)); if (c && !out.includes(c.name)) out.push(c.name); };
+  if (s.board) for (const sec of parseBoard(s.board).secs) for (const l of sec.lines) for (const t of (l.toks || [])) if (t.type === 'ch' && !/^(N\.?C\.?|%|-)$/i.test(t.name)) add(t.name);
+  for (const text of [s.lyrics, s.chart]) if (text) for (const line of text.split('\n')) if (isChordLine(line)) for (const tok of line.trim().split(/\s+/)) { const b = tok.replace(/^\|+|\|+$/g, ''); if (b && CHORD_RE.test(b)) add(b); }
+  for (const n of (Array.isArray(s.chords) ? s.chords : String(s.chords || '').split(/[\s,]+/))) if (n) add(n);
+  return out;
+}
+function openShapes(name) {
+  SH.name = name || '';
+  const fav = (M().shapes || {})[SH.name];
+  if (fav) { const r = CH.shapes(SH.name), v = r && r.list.find(x => x.id === fav); if (v) SH.anchor = {mid: v.mid, set: v.set}; }
+  $('shapes').hidden = false;
+  $('shq').value = '';
+  renderShapes();
+  $('shBox').scrollTop = 0;
+}
+function closeShapes() { $('shapes').hidden = true; $('shq').blur(); }
+function renderShapes() {
+  const s = byId(S.cur), k = s ? ((M().tr || {})[s.id] || 0) : 0;
+  const chips = s ? songChords(s, k) : [];
+  $('shSong').innerHTML = chips.map(n => `<button class="chip ${n === SH.name ? 'on' : ''}" data-ch="${esc(n)}">${esc(n)}</button>`).join('');
+  $('shSongWrap').hidden = !chips.length;
+  const r = SH.name ? CH.shapes(SH.name) : null;
+  if (!r) {
+    $('shName').textContent = SH.name ? SH.name + '?' : 'Chord shapes';
+    $('shSpell').textContent = SH.name ? "Can't read that chord. Try something like Cm7, F9 or Ebmaj7." : (chips.length ? 'Pick a chord from this song, or type one.' : 'Type a chord, like Cm7 or F9.');
+    $('shSets').innerHTML = ''; $('shNear').hidden = true; $('shGrid').innerHTML = '';
+    return;
+  }
+  const c = r.chord, set = M().shapeSet || 'all', fav = (M().shapes || {})[SH.name];
+  $('shName').textContent = c.name;
+  $('shSpell').textContent = c.spell + (c.exact ? '' : ` · shown as ${c.shown}`) + (c.bass ? ` · ${c.bass} in the bass is the bass player's` : '');
+  $('shSets').innerHTML = [{id: 'all', label: 'All'}, ...CH.SETS].map(x => `<button class="chip ${x.id === set ? 'on' : ''}" data-set="${x.id}">${x.label}</button>`).join('');
+  let list = r.list.filter(v => set === 'all' || v.set === set);
+  list = CH.near(list, SH.anchor);
+  const f = list.find(v => v.id === fav);
+  if (f) list = [f, ...list.filter(v => v !== f)];
+  $('shNear').hidden = !SH.anchor;
+  if (SH.anchor) $('shNearTxt').textContent = `Closest to fret ${Math.round(SH.anchor.mid)} first`;
+  $('shGrid').innerHTML = list.map(v => `<button class="shape ${v.id === fav ? 'fav' : ''}" data-shape="${v.id}">${CH.diagram(v)}<span class="shape-t">${v.id === fav ? '★ Mine' : esc(v.tag || CH.SETS.find(x => x.id === v.set).label)}</span></button>`).join('')
+    || '<p class="empty">No small shape on these strings. Try All.</p>';
+}
+async function pickShape(id) {
+  const r = CH.shapes(SH.name), v = r && r.list.find(x => x.id === id); if (!v) return;
+  const m = {...(M().shapes || {})};
+  if (m[SH.name] === id) { delete m[SH.name]; SH.anchor = null; }
+  else { m[SH.name] = id; SH.anchor = {mid: v.mid, set: v.set}; }
+  M().shapes = m; await saveMeta(); renderShapes();
+}
+
+/* ---------- Finder ---------- */
+function openFinder() {
+  $('finder').hidden = false; $('fq').value = ''; renderFinder();
+  $('fq').focus(); // synchronous, so iOS opens the keyboard inside the tap
+}
+function closeFinder() { $('finder').hidden = true; $('fq').blur(); }
+function renderFinder() {
+  const q = $('fq').value;
+  const setIds = S.ctxKind === 'set' ? S.ctx : [];
+  const list = searchSongs(S.songs, q);
+  const ordered = q ? list : [...list.filter(s => setIds.includes(s.id)).sort((a, b) => setIds.indexOf(a.id) - setIds.indexOf(b.id)), ...list.filter(s => !setIds.includes(s.id))];
+  $('fList').innerHTML = ordered.map((s, i) => songRow(s, setIds.includes(s.id) ? setIds.indexOf(s.id) + 1 : '', s.id === S.cur ? 'cur' : '')).join('') || '<li class="empty">Nothing matches.</li>';
+}
+function pickFromAnywhere(id) {
+  // Picking a song while a set is loaded: if it's in the set, jump there; otherwise it's an audible.
+  const set = curSet();
+  const ids = setSongIds(set);
+  if (ids.includes(id)) return openSong(id, ids, ids.indexOf(id), 'set');
+  if (S.ctxKind === 'set' && S.ctx.length) return openSong(id);
+  if (ids.length) return openSong(id, ids, -1, 'set');
+  openSong(id, [id], 0, 'one');
+}
+
+/* ---------- Count-in ---------- */
+const CI = {timer: null, ac: null, run: false};
+function click(accent) {
+  if (!M().ciSound) return;
+  try {
+    CI.ac = CI.ac || new (window.AudioContext || window.webkitAudioContext)();
+    const o = CI.ac.createOscillator(), g = CI.ac.createGain(), t = CI.ac.currentTime;
+    o.frequency.value = accent ? 1600 : 1000;
+    g.gain.setValueAtTime(0.5, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
+    o.connect(g).connect(CI.ac.destination); o.start(t); o.stop(t + 0.07);
+  } catch (e) { /* no audio, visual only */ }
+}
+function songBpm(s) {
+  return +((M().bpm || {})[s.id]) || parseFloat(String(s.tempo || '').replace(/[^\d.]/g, '')) || 0;
+}
+// Songs with no tempo yet: tap the button in time (4+ taps) and it's saved on this device.
+const TAP = {times: [], timer: null};
+function tapTempo() {
+  const now = performance.now(), t = TAP.times;
+  if (t.length && now - t[t.length - 1] > 2000) t.length = 0;
+  t.push(now);
+  clearTimeout(TAP.timer);
+  if (t.length < 2) { $('sTempo').textContent = 'Keep tapping'; return; }
+  const span = (t[t.length - 1] - t[Math.max(0, t.length - 8)]) / (Math.min(t.length, 8) - 1);
+  const bpm = Math.round(60000 / span);
+  $('sTempo').textContent = `♩ ${bpm} ·`;
+  if (t.length >= 4) TAP.timer = setTimeout(async () => {
+    M().bpm = {...(M().bpm || {}), [S.cur]: bpm}; await saveMeta();
+    toast(`Saved ♩ ${bpm} on this device. Tell Claude to put it on your other one.`);
+    renderSong();
+  }, 1500);
+}
+function startCount(continuous) {
+  const s = byId(S.cur); if (!s) return;
+  const bpm = songBpm(s); if (!bpm) return;
+  stopCount();
+  const meter = +s.meter || 4, bars = continuous ? Infinity : +M().ciBars || 2, total = bars * meter, ms = 60000 / bpm;
+  if (M().ciSound && !CI.ac) { try { CI.ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} }
+  CI.run = true; $('countin').hidden = false;
+  let n = 0; const t0 = performance.now();
+  const tick = () => {
+    if (!CI.run) return;
+    const beat = n % meter + 1, bar = Math.floor(n / meter) + 1;
+    const el = $('ciNum');
+    el.textContent = beat; el.className = beat === 1 ? 'one' : '';
+    void el.offsetWidth; el.classList.add('flash');
+    $('ciSub').textContent = continuous ? `♩ ${bpm} · practice · tap to stop` : `♩ ${bpm} · bar ${bar} of ${bars}`;
+    click(beat === 1);
+    n++;
+    if (n >= total) { CI.timer = setTimeout(stopCount, ms * 0.85); return; }
+    CI.timer = setTimeout(tick, t0 + n * ms - performance.now());
+  };
+  tick();
+}
+function stopCount() { CI.run = false; clearTimeout(CI.timer); $('countin').hidden = true; }
+
+/* ---------- Wake lock ---------- */
+async function requestWake() {
+  if (!M().keepAwake || !('wakeLock' in navigator) || S.wake) return;
+  try { S.wake = await navigator.wakeLock.request('screen'); S.wake.addEventListener('release', () => { S.wake = null; }); } catch (e) { S.wake = null; }
+}
+function releaseWake() { if (S.wake) { S.wake.release().catch(() => {}); S.wake = null; } }
+let lastSync = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  if (S.tab === 'song') requestWake();
+  if (Date.now() - lastSync > 60000) sync(false); // reopening the app checks for new songs
+});
+
+/* ---------- Encrypted sync ---------- */
+const b64d = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+async function deriveKey(pass, salt, iter) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass.trim()), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({name: 'PBKDF2', salt: b64d(salt), iterations: iter, hash: 'SHA-256'}, base, {name: 'AES-GCM', length: 256}, false, ['decrypt']);
+}
+async function fetchLib() {
+  const r = await fetch(LIB_URL + '?t=' + Date.now(), {cache: 'no-store'});
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+async function decryptLib(file, key) {
+  const pt = await crypto.subtle.decrypt({name: 'AES-GCM', iv: b64d(file.iv)}, key, b64d(file.ct));
+  return JSON.parse(new TextDecoder().decode(pt));
+}
+async function applyLib(lib, updated) {
+  const images = [];
+  for (const im of lib.images || []) images.push({id: im.id, blob: await (await fetch(im.data)).blob()});
+  await DB.replace('images', images);
+  await DB.replace('songs', lib.songs || []);
+  await DB.replace('sets', lib.sets || []);
+  S.songs = lib.songs || []; S.sets = lib.sets || [];
+  M().libUpdated = updated;
+  if (M().currentSet && !S.sets.some(x => x.id === M().currentSet)) M().currentSet = '';
+  if (!M().currentSet && lib.tonight) M().currentSet = lib.tonight;
+  await saveMeta();
+}
+function dot(state) { $('syncDot').className = 'syncdot ' + state; }
+let syncing = false;
+async function sync(manual) {
+  if (!S.keyRec || syncing) return;
+  if (!navigator.onLine) { dot('off'); if (manual) toast('Offline. Using the songs on this device.'); return; }
+  syncing = true; lastSync = Date.now(); dot('busy');
+  try {
+    const file = await fetchLib();
+    if (file.salt !== S.keyRec.salt) { // passphrase was changed: ask again
+      S.keyRec = null; await DB.put('meta', {k: 'key', none: true});
+      dot('err'); toast('Songbook passphrase changed. Unlock again in settings.');
+      return;
+    }
+    if (file.updated > (M().libUpdated || 0)) {
+      const lib = await decryptLib(file, S.keyRec.key);
+      await applyLib(lib, file.updated);
+      toast(`Songbook updated: ${S.songs.length} songs`);
+      if (S.tab === 'song') renderSong(); else show(S.tab);
+    } else if (manual) toast('Already up to date');
+    dot('ok');
+  } catch (e) {
+    dot('err'); if (manual) toast('Could not reach the songbook. Using what is on this device.');
+  } finally { syncing = false; if (S.tab === 'settings') renderSettings(); }
+}
+async function unlock() {
+  const pass = $('pass').value;
+  if (!pass.trim()) return;
+  $('unlockBtn').disabled = true; $('unlockBtn').textContent = 'Unlocking';
+  try {
+    const file = await fetchLib();
+    const key = await deriveKey(pass, file.salt, file.iter);
+    let lib;
+    try { lib = await decryptLib(file, key); } catch (e) { toast('That passphrase did not work'); return; }
+    S.keyRec = {k: 'key', key, salt: file.salt};
+    try { await DB.put('meta', S.keyRec); } catch (e) { toast('Unlocked for now, but this browser would not save the key'); }
+    await applyLib(lib, file.updated);
+    $('pass').value = '';
+    dot('ok');
+    toast(`Unlocked: ${S.songs.length} songs`);
+    show('gig');
+  } catch (e) {
+    toast(navigator.onLine ? 'Could not load the songbook. Try again.' : 'Connect to WiFi once to unlock.');
+  } finally { $('unlockBtn').disabled = false; $('unlockBtn').textContent = 'Unlock'; }
+}
+
+/* ---------- Toast ---------- */
+let toastT;
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, 2600); }
+
+/* ---------- Events ---------- */
+function wire() {
+  document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => show(b.dataset.tab));
+  document.addEventListener('click', e => { const g = e.target.closest('[data-go]'); if (g) show(g.dataset.go); });
+  // Gig
+  $('gq').addEventListener('input', () => { S.gq = $('gq').value; renderGig(); });
+  $('gq').addEventListener('keydown', e => { if (e.key === 'Enter') { const r = document.querySelector('#v-gig .row-item[data-id]'); if (r) r.click(); } });
+  $('setPick').onchange = async () => { M().currentSet = $('setPick').value; S.ctx = []; S.ctxIdx = -1; await saveMeta(); renderGig(); };
+  $('gigSet').onclick = e => {
+    const r = e.target.closest('.row-item[data-id]'); if (!r) return;
+    const ids = setSongIds(curSet());
+    openSong(r.dataset.id, ids, r.dataset.si !== undefined ? +r.dataset.si : ids.indexOf(r.dataset.id), 'set'); // data-si: a song can be in a set twice
+  };
+  $('gigRest').onclick = e => {
+    const r = e.target.closest('.row-item[data-id]'); if (!r) return;
+    if (curSet()) pickFromAnywhere(r.dataset.id);
+    else { const ids = [...$('gigRest').querySelectorAll('[data-id]')].map(x => x.dataset.id); openSong(r.dataset.id, ids, ids.indexOf(r.dataset.id), 'list'); }
+  };
+  // Library
+  $('q').addEventListener('input', () => { S.q = $('q').value; renderLibrary(); });
+  $('sort').onchange = () => { S.sort = $('sort').value; renderLibrary(); };
+  $('bandChips').onclick = e => { const b = e.target.closest('[data-band]'); if (b) { S.band = b.dataset.band; renderLibrary(); } };
+  $('statusChips').onclick = e => { const b = e.target.closest('[data-status]'); if (b) { S.status = b.dataset.status; renderLibrary(); } };
+  $('songList').onclick = e => {
+    const r = e.target.closest('.row-item[data-id]'); if (!r) return;
+    const ids = libFiltered().map(s => s.id);
+    openSong(r.dataset.id, ids, ids.indexOf(r.dataset.id), 'list');
+  };
+  // Sets
+  $('setList').onclick = async e => {
+    const r = e.target.closest('[data-set]'); if (!r) return;
+    M().currentSet = r.dataset.set; S.ctx = []; S.ctxIdx = -1; await saveMeta();
+    show('gig');
+  };
+  // Settings
+  $('unlockBtn').onclick = unlock;
+  $('pass').addEventListener('keydown', e => { if (e.key === 'Enter') unlock(); });
+  $('syncBtn').onclick = () => sync(true);
+  const pref = (id, key, conv = v => v) => { $(id).onchange = async () => { M()[key] = conv($(id).type === 'checkbox' ? $(id).checked : $(id).value); await saveMeta(); applyTheme(); }; };
+  pref('theme', 'theme'); pref('fontSize', 'fontSize', Number); pref('keepAwake', 'keepAwake'); pref('ciBars', 'ciBars', Number); pref('ciSound', 'ciSound');
+  // Song
+  $('songBack').onclick = () => show(S.returnTo || 'gig');
+  $('findBtn').onclick = openFinder;
+  $('sPrev').onclick = () => step(-1);
+  $('sNext').onclick = () => step(1);
+  $('viewSeg').onclick = async e => {
+    const b = e.target.closest('[data-view]'); if (!b) return;
+    M().view = {...M().view, [S.cur]: b.dataset.view}; await saveMeta(); renderSong();
+  };
+  const tr = async d => { const t = {...M().tr}; t[S.cur] = (((t[S.cur] || 0) + d + 17) % 12) - 5; if (!t[S.cur]) delete t[S.cur]; M().tr = t; await saveMeta(); renderSong(); };
+  $('tUp').onclick = () => tr(1); $('tDown').onclick = () => tr(-1);
+  const fs = async d => { M().fontSize = Math.max(14, Math.min(48, +M().fontSize + d)); await saveMeta(); applyTheme(); };
+  $('fUp').onclick = () => fs(2); $('fDown').onclick = () => fs(-2);
+  $('toneBtn').onclick = () => { $('sTone').hidden = !$('sTone').hidden; };
+  // Status: tap the pill on a chart to change it on this device
+  $('gigChips').onclick = e => { const b = e.target.closest('[data-status]'); if (b) { S.gStatus = b.dataset.status; renderGig(); } };
+  $('sStatus').onclick = () => { $('stPick').hidden = !$('stPick').hidden; };
+  $('stPick').onclick = async e => {
+    const b = e.target.closest('[data-st]'), s = byId(S.cur); if (!b || !s) return;
+    const base = STATUSES.includes(s.status) ? s.status : 'new', m = {...(M().st || {})};
+    if (b.dataset.st === base) delete m[s.id]; else m[s.id] = {v: b.dataset.st, base};
+    M().st = m; await saveMeta(); renderSong();
+  };
+  // Chord shapes
+  $('sBody').addEventListener('click', e => { const c = e.target.closest('[data-ch]'); if (c) openShapes(c.dataset.ch); });
+  $('shapesBtn').onclick = () => openShapes('');
+  $('shClose').onclick = closeShapes;
+  $('shapes').onclick = e => { if (e.target === $('shapes')) closeShapes(); };
+  $('shSong').onclick = e => { const c = e.target.closest('[data-ch]'); if (c) openShapes(c.dataset.ch); };
+  $('shSets').onclick = async e => { const b = e.target.closest('[data-set]'); if (!b) return; M().shapeSet = b.dataset.set; await saveMeta(); renderShapes(); };
+  $('shGrid').onclick = e => { const b = e.target.closest('[data-shape]'); if (b) pickShape(b.dataset.shape); };
+  $('shNearClear').onclick = () => { SH.anchor = null; renderShapes(); };
+  $('shq').addEventListener('keydown', e => { if (e.key === 'Enter' && $('shq').value.trim()) { const v = $('shq').value.trim(); openShapes(v[0].toUpperCase() + v.slice(1)); } if (e.key === 'Escape') closeShapes(); });
+  // Count-in: tap = count-in, press and hold = keep running
+  let holdT = null, held = false;
+  const tb = $('sTempo');
+  const hasBpm = () => !!songBpm(byId(S.cur) || {});
+  tb.addEventListener('pointerdown', () => { held = false; if (hasBpm()) holdT = setTimeout(() => { held = true; startCount(true); }, 550); else tapTempo(); });
+  tb.addEventListener('pointerup', () => { clearTimeout(holdT); if (!held && hasBpm() && !TAP.times.length) startCount(false); });
+  tb.addEventListener('pointerleave', () => clearTimeout(holdT));
+  tb.addEventListener('contextmenu', e => e.preventDefault());
+  $('countin').onclick = stopCount;
+  // Finder
+  $('fq').addEventListener('input', renderFinder);
+  $('fq').addEventListener('keydown', e => { if (e.key === 'Enter') { const r = $('fList').querySelector('[data-id]'); if (r) r.click(); } if (e.key === 'Escape') closeFinder(); });
+  $('fClose').onclick = closeFinder;
+  $('finder').onclick = e => { if (e.target === $('finder')) closeFinder(); };
+  $('fList').onclick = e => { const r = e.target.closest('[data-id]'); if (!r) return; closeFinder(); pickFromAnywhere(r.dataset.id); };
+  // Keys (also Bluetooth page-turner pedals)
+  document.addEventListener('keydown', e => {
+    if (!$('shapes').hidden) { if (e.key === 'Escape') closeShapes(); return; }
+    if (S.tab !== 'song' || !$('finder').hidden || /INPUT|SELECT/.test(document.activeElement.tagName)) return;
+    if (e.key === 'ArrowRight') step(1);
+    else if (e.key === 'ArrowLeft') step(-1);
+    else if (e.key === 'PageDown' || e.key === ' ' || e.key === 'ArrowDown') { e.preventDefault(); window.scrollBy({top: innerHeight * 0.8, behavior: 'smooth'}); }
+    else if (e.key === 'PageUp' || e.key === 'ArrowUp') { e.preventDefault(); window.scrollBy({top: -innerHeight * 0.8, behavior: 'smooth'}); }
+    else if (e.key === '/' || e.key === 'f') { e.preventDefault(); openFinder(); }
+    else if (e.key === 'Escape') stopCount();
+  });
+  // Swipe between songs
+  let sx = 0, sy = 0, st = 0;
+  $('v-song').addEventListener('touchstart', e => { const t = e.touches[0]; sx = t.clientX; sy = t.clientY; st = Date.now(); }, {passive: true});
+  $('v-song').addEventListener('touchend', e => {
+    const t = e.changedTouches[0], dx = t.clientX - sx, dy = t.clientY - sy;
+    if (Date.now() - st < 500 && Math.abs(dx) > 110 && Math.abs(dy) < 60) step(dx < 0 ? 1 : -1);
+  }, {passive: true});
+  addEventListener('online', () => sync(false));
+  addEventListener('offline', () => dot('off'));
+}
+
+/* ---------- Boot ---------- */
+async function boot() {
+  await DB.open();
+  const [songs, sets, prefs, keyRec] = await Promise.all([DB.all('songs'), DB.all('sets'), DB.get('meta', 'prefs'), DB.get('meta', 'key')]);
+  S.songs = songs || []; S.sets = sets || [];
+  S.meta = {...DEFAULTS, ...(prefs || {})};
+  S.keyRec = keyRec && keyRec.key ? keyRec : null;
+  applyTheme();
+  wire();
+  show('gig');
+  dot(navigator.onLine ? 'busy' : 'off');
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if (S.keyRec) sync(false); else dot('off');
+}
+boot().catch(e => { document.body.insertAdjacentHTML('afterbegin', `<p style="padding:20px">GuitarPal could not start: ${esc(e.message)}</p>`); });
