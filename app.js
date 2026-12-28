@@ -1,6 +1,6 @@
 /* GuitarPal: offline-first gig songbook. Songs sync from an encrypted library file and live in IndexedDB. */
 'use strict';
-const APP_VERSION = 'v2.8';
+const APP_VERSION = 'v2.9';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 // Status = how well Tom knows a song. Two of the four are OK on stage ("live-ready").
@@ -452,6 +452,18 @@ function show(tab) {
   window.scrollTo(0, 0);
 }
 
+/* ---------- Page up / down ---------- */
+// One screen = what shows between the sticky bar on top and the pager, less a little overlap so you keep your place.
+function pageBy(dir) {
+  const bar = S.tab === 'song' ? document.querySelector('.pbar') : $('top');
+  const seen = innerHeight - bar.offsetHeight - document.querySelector('.pager').offsetHeight;
+  window.scrollBy(0, dir * Math.max(120, seen - 48));
+}
+function pagerState() {
+  const max = document.documentElement.scrollHeight - innerHeight;
+  $('pgUp').disabled = scrollY <= 1; $('pgDown').disabled = scrollY >= max - 1;
+}
+
 /* ---------- Song view ---------- */
 function applyTheme() {
   document.documentElement.dataset.theme = M().theme;
@@ -460,7 +472,7 @@ function applyTheme() {
 function openSong(id, ctx, idx, kind) {
   if (ctx) { S.ctx = ctx; S.ctxIdx = idx; S.ctxKind = kind; }
   S.cur = id; S.songBand = '';
-  if (S.tab !== 'song') S.returnTo = S.tab;
+  if (S.tab !== 'song') { S.returnTo = S.tab; S.returnY = window.scrollY; }
   show('song');
   renderSong();
   requestWake();
@@ -473,6 +485,15 @@ function views(s) {
   if (s.chart) v.push(['text', 'Notes']);
   if ((s.pages || []).length) v.push(['pages', 'PDF']);
   return v;
+}
+// Links out of a chart. Ultimate Guitar and YouTube are searches built from the title and artist, so every song has them.
+// song.links = [{label, url}] adds direct ones, such as a lesson video.
+function linksHTML(s) {
+  const q = encodeURIComponent(`${s.title} ${String(s.artist || '').split(/ \/ | \(/)[0]}`.trim());
+  const links = [...(s.links || []).filter(l => /^https:\/\//.test(l.url)),
+    {label: 'Ultimate Guitar', url: `https://www.ultimate-guitar.com/search.php?search_type=title&value=${q}`},
+    {label: 'YouTube lessons', url: `https://www.youtube.com/results?search_query=${q}%20guitar%20lesson`}];
+  return links.map((l, i) => `<a class="chip ${i < links.length - 2 ? 'pick' : ''}" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)} &#8599;</a>`).join('');
 }
 function navTargets() {
   const {ctx, ctxIdx, cur} = S;
@@ -506,6 +527,7 @@ async function renderSong() {
   $('stPick').innerHTML = STATUSES.map(x => `<button class="chip stc-${x} ${x === st ? 'on' : ''}" data-st="${x}">${STATUS_LABEL[x]}</button>`).join('') + '<span class="muted small">Sight-read and Memorized count as live-ready.</span>';
   $('tVal').textContent = k ? (k > 0 ? '+' : '') + k : '0';
   $('sNotes').textContent = s.notes || '';
+  $('sLinks').innerHTML = linksHTML(s);
   $('toneBtn').hidden = !s.tone; $('sTone').hidden = true; $('sTone').textContent = s.tone || '';
   const vs = views(s);
   let v = (M().view || {})[s.id];
@@ -790,6 +812,11 @@ function wire() {
   };
   // Library
   $('q').addEventListener('input', () => { S.q = $('q').value; renderLibrary(); });
+  $('copyList').onclick = async () => {
+    const list = libFiltered();
+    try { await navigator.clipboard.writeText(list.map(s => s.title + (s.artist ? ' - ' + s.artist : '')).join('\n')); toast(`Copied ${list.length} songs`); }
+    catch { toast('Could not copy the list on this device'); }
+  };
   $('sort').onchange = () => { S.sort = $('sort').value; renderLibrary(); };
   $('bandChips').onclick = e => { const b = e.target.closest('[data-band]'); if (b) { S.band = b.dataset.band; renderLibrary(); } };
   $('statusChips').onclick = e => { const b = e.target.closest('[data-status]'); if (b) { S.status = b.dataset.status; renderLibrary(); } };
@@ -811,7 +838,7 @@ function wire() {
   const pref = (id, key, conv = v => v) => { $(id).onchange = async () => { M()[key] = conv($(id).type === 'checkbox' ? $(id).checked : $(id).value); await saveMeta(); applyTheme(); }; };
   pref('theme', 'theme'); pref('fontSize', 'fontSize', Number); pref('keepAwake', 'keepAwake'); pref('ciBars', 'ciBars', Number); pref('ciSound', 'ciSound');
   // Song
-  $('songBack').onclick = () => show(S.returnTo || 'gig');
+  $('songBack').onclick = () => { show(S.returnTo || 'gig'); window.scrollTo(0, S.returnY || 0); }; // back to the spot in the list you left
   $('findBtn').onclick = openFinder;
   $('sPrev').onclick = () => step(-1);
   $('sNext').onclick = () => step(1);
@@ -865,11 +892,14 @@ function wire() {
     if (S.tab !== 'song' || !$('finder').hidden || /INPUT|SELECT/.test(document.activeElement.tagName)) return;
     if (e.key === 'ArrowRight') step(1);
     else if (e.key === 'ArrowLeft') step(-1);
-    else if (e.key === 'PageDown' || e.key === ' ' || e.key === 'ArrowDown') { e.preventDefault(); window.scrollBy({top: innerHeight * 0.8, behavior: 'smooth'}); }
-    else if (e.key === 'PageUp' || e.key === 'ArrowUp') { e.preventDefault(); window.scrollBy({top: -innerHeight * 0.8, behavior: 'smooth'}); }
+    else if (e.key === 'PageDown' || e.key === ' ' || e.key === 'ArrowDown') { e.preventDefault(); pageBy(1); }
+    else if (e.key === 'PageUp' || e.key === 'ArrowUp') { e.preventDefault(); pageBy(-1); }
     else if (e.key === '/' || e.key === 'f') { e.preventDefault(); openFinder(); }
     else if (e.key === 'Escape') stopCount();
   });
+  $('pgUp').onclick = () => pageBy(-1); $('pgDown').onclick = () => pageBy(1);
+  addEventListener('scroll', pagerState, {passive: true});
+  new ResizeObserver(pagerState).observe(document.body); addEventListener('resize', pagerState);
   // Swipe between songs
   let sx = 0, sy = 0, st = 0;
   $('v-song').addEventListener('touchstart', e => { const t = e.touches[0]; sx = t.clientX; sy = t.clientY; st = Date.now(); }, {passive: true});

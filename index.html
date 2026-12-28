@@ -46,6 +46,7 @@
   <div class="bar small">
     <label>Sort <select id="sort"><option value="az">A-Z</option><option value="artist">Artist</option><option value="key">Key</option><option value="status">Status</option></select></label>
     <span id="count" class="muted"></span>
+    <button class="btn" id="copyList">Copy list</button>
   </div>
   <ol id="songList" class="list"></ol>
 </section>
@@ -113,6 +114,7 @@
     <button class="btn" id="toneBtn" hidden>Tone</button>
   </div>
   <div id="sTone" class="tone" hidden></div>
+  <div id="sLinks" class="chips links"></div>
   <div id="sNotes" class="pnote"></div>
   <div id="sBody"></div>
   <div class="pnav">
@@ -121,6 +123,9 @@
     <button class="btn big" id="sNext"><span id="sNextName"></span> &rsaquo;</button>
   </div>
 </section>
+
+<!-- Page up / down, on every screen -->
+<div class="pager"><button id="pgUp" aria-label="Up one screen">&#9650; Up</button><button id="pgDown" aria-label="Down one screen">&#9660; Down</button></div>
 
 <!-- Quick find overlay -->
 <div id="finder" class="finder" hidden>
