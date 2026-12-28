@@ -17,3 +17,11 @@ Type a chart like a chord sheet. A line starting with `#` is a section name. Lin
 - Tap any chord on a Board or Notes chart (or the Shapes button) for small voicings: triads and 3 or 4 string shapes, 3 frets or less. Tap a shape to star it; the next chord sorts nearest to that spot on the neck. Shapes are computed in `chords.js`.
 - A-/A+ text size, -1/2 / +1/2 transpose (remembered per song).
 - The screen stays on while a chart is open.
+
+## Bands
+
+A song is stored once and lists every band that plays it in `bands`. Anything that differs for one band (key, capo, tempo, status, notes, start, tone, board, parts) goes in `perBand: {"Rhino Down": {...}}`. The chart shows the version for the open set's band or the Library band filter, and a song in more than one band gets band chips on its chart.
+
+## Learning tabs
+
+`parts` adds extra tabs to a song (a solo map, a riff, a transcribed part): `[{id, name, blocks}]`. Block types: `head`, `text`, `neck` (fretboard map), `bars` (bar-by-bar chord map), `tab` (six-line tab). The format is documented above `renderPart` in `app.js`.

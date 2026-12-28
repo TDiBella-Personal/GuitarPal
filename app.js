@@ -1,6 +1,6 @@
 /* GuitarPal: offline-first gig songbook. Songs sync from an encrypted library file and live in IndexedDB. */
 'use strict';
-const APP_VERSION = 'v2.7';
+const APP_VERSION = 'v2.8';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 // Status = how well Tom knows a song. Two of the four are OK on stage ("live-ready").
@@ -47,10 +47,25 @@ const S = {
   cur: null, ctx: [], ctxIdx: -1, returnTo: 'gig', wake: null, urls: [],
 };
 const byId = id => S.songs.find(s => s.id === id);
+/* One song, many bands. s.bands lists every band that plays it. s.perBand[band] holds only what
+   differs for that band (key, capo, tempo, status, notes, start, tone, board, parts...).
+   Which band you see: the open set's band, the Library band filter, or the chip you tap on the chart. */
+function bandOf(s) {
+  const bands = s.bands || [];
+  const want = S.tab === 'song' && s.id === S.cur ? (S.songBand || S.lb) : S.lb;
+  return bands.includes(want) ? want : (bands[0] || '');
+}
+function E(s) {
+  const o = s.perBand && s.perBand[bandOf(s)];
+  return o ? {...s, ...o} : s;
+}
+// Device-side status is kept per band only when that band has its own status.
+const stKey = s => { const b = bandOf(s); return s.perBand && s.perBand[b] && s.perBand[b].status ? s.id + '|' + b : s.id; };
 // A status changed on this device wins until the library's own status for that song changes.
 function stOf(s) {
-  const o = (S.meta.st || {})[s.id];
-  const base = STATUSES.includes(s.status) ? s.status : 'new';
+  const o = (S.meta.st || {})[stKey(s)];
+  const st = E(s).status;
+  const base = STATUSES.includes(st) ? st : 'new';
   return o && o.base === base && STATUSES.includes(o.v) ? o.v : base;
 }
 const isLive = s => LIVE.includes(stOf(s));
@@ -78,6 +93,7 @@ const NOTES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
 const IDX = {C: 0, 'B#': 0, 'C#': 1, Db: 1, D: 2, 'D#': 3, Eb: 3, E: 4, Fb: 4, F: 5, 'E#': 5, 'F#': 6, Gb: 6, G: 7, 'G#': 8, Ab: 8, A: 9, 'A#': 10, Bb: 10, B: 11, Cb: 11};
 function trNote(n, k) {
   n = n.replace('♯', '#').replace('♭', 'b');
+  if (!k) return n;
   return n in IDX ? NOTES[(IDX[n] + k + 120) % 12] : n;
 }
 function trChord(tok, k) {
@@ -208,6 +224,80 @@ function renderBoard(text, k) {
   return `<div class="wb"><div class="wb-rows">${rows}</div>${form}</div>`;
 }
 
+/* ---------- Learning tabs (parts) ----------
+  A song can carry any number of extra tabs: a solo map, a riff, a transcribed part.
+  song.parts = [{id, name, blocks: [...]}], name = the tab's label. Block types:
+    {type:'head', text}                      heading
+    {type:'text', text}                      plain paragraph(s); lines starting "- " are bullets
+    {type:'neck', title, frets:[lo,hi], notes:["string fret kind [label]"], arrows:["string from to"], legend:{kind:text}}
+        string 1 = high E. kind: home (scale), pass (small gray), root, a and b (two colored targets).
+        The label is worked out from string + fret unless given.
+    {type:'bars', title, rows:["Am7 | Dm7 | E7!a:G# | Am7 A7!b:C#"]}   bar map; !kind:note colors a chord like the neck
+    {type:'tab', title, text}                six-line tab or any fixed-width text
+  Transposing moves the neck up or down the same number of frets and renames the notes. */
+const OPEN = [4, 11, 7, 2, 9, 4]; // strings 1-6, high E first
+function renderNeck(b, k) {
+  let [lo, hi] = b.frets || [1, 5];
+  let shift = lo > 0 ? k : 0;
+  if (lo + shift < 1) shift += 12;
+  lo += shift; hi += shift;
+  const cols = hi - lo + 1, cw = 100, x0 = 64, y0 = 30, rh = 40, W = x0 + cols * cw + 24, H = y0 + 5 * rh + 54;
+  const cx = f => x0 + (f - lo) * cw + cw / 2, cy = s => y0 + (s - 1) * rh;
+  let g = '';
+  for (let s = 1; s <= 6; s++) g += `<line class="nk-s" x1="${x0}" y1="${cy(s)}" x2="${x0 + cols * cw}" y2="${cy(s)}"/><text class="nk-l" x="${x0 - 26}" y="${cy(s) + 5}">${'EBGDAE'[s - 1]}</text>`;
+  for (let c = 0; c <= cols; c++) g += `<line class="${lo === 0 && c === 1 || lo === 1 && c === 0 ? 'nk-nut' : 'nk-f'}" x1="${x0 + c * cw}" y1="${y0}" x2="${x0 + c * cw}" y2="${y0 + 5 * rh}"/>`;
+  for (let f = lo; f <= hi; f++) g += `<text class="nk-l" x="${cx(f)}" y="${y0 + 5 * rh + 36}">${f === lo ? (f ? 'fret ' + f : 'open') : f}</text>`;
+  for (const a of b.arrows || []) {
+    const [s, f1, f2] = a.split(/\s+/).map(Number), dir = f2 > f1 ? 1 : -1;
+    g += `<path class="nk-arr" marker-end="url(#nkArr)" d="M${cx(f1 + shift) + dir * 21} ${cy(s)}H${cx(f2 + shift) - dir * 21}"/>`;
+  }
+  for (const n of b.notes || []) {
+    const [s, f, kind = 'home', label] = n.split(/\s+/);
+    const name = label ? trNote(label, shift) : NOTES[(OPEN[s - 1] + +f + shift) % 12];
+    const r = kind === 'pass' ? 12 : kind === 'a' || kind === 'b' ? 17 : 15;
+    g += `<g class="nk-n nk-${esc(kind)}"><circle cx="${cx(+f + shift)}" cy="${cy(+s)}" r="${r}"/><text x="${cx(+f + shift)}" y="${cy(+s) + (r < 15 ? 4 : 5)}">${esc(name)}</text></g>`;
+  }
+  const legend = b.legend ? '<div class="nk-leg">' + Object.entries(b.legend).map(([kind, t]) => `<span><i class="nk-dot nk-${esc(kind)}"></i>${esc(trWords(t, shift))}</span>`).join('') + '</div>' : '';
+  return `<figure class="neck">${b.title ? `<figcaption>${esc(trWords(b.title, shift))}</figcaption>` : ''}
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(b.title || 'Fretboard')}"><defs><marker id="nkArr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M1 1L9 5L1 9" fill="none" stroke="context-stroke" stroke-width="2"/></marker></defs>${g}</svg>${legend}</figure>`;
+}
+// Text that names notes in {braces} follows the transpose: "{A} minor box, {5}th position".
+function trWords(t, k) {
+  return String(t).replace(/\{([A-G][#b]?)\}/g, (m, n) => trNote(n, k)).replace(/\{(\d+)\}/g, (m, n) => { const f = +n + k; return f + (f % 100 > 10 && f % 100 < 14 ? 'th' : ['th', 'st', 'nd', 'rd'][f % 10] || 'th'); });
+}
+function renderBars(b, k) {
+  const rows = (b.rows || []).map(row => {
+    if (/^#/.test(row)) return `<div class="bm-h">${esc(row.replace(/^#+\s*/, ''))}</div>`;
+    const bars = row.split('|').map(x => x.trim()).filter(Boolean);
+    return `<div class="bm-row" style="--n:${bars.length}">` + bars.map(bar => '<div class="bm-bar">' + bar.split(/\s+/).map(tok => {
+      const m = tok.match(/^([^!]+)(?:!(\w+)(?::(.+))?)?$/), name = trChord(m[1], k);
+      return `<span class="bm-c ${m[2] ? 'nk-' + esc(m[2]) : ''}"${CH.parse(name) ? ` data-ch="${esc(name)}"` : ''}><b>${chordHTML(m[1], k)}</b>${m[3] ? `<em>${esc(trNote(m[3], k))}</em>` : ''}</span>`;
+    }).join('') + '</div>').join('') + '</div>';
+  }).join('');
+  return `<figure class="bm">${b.title ? `<figcaption>${esc(b.title)}</figcaption>` : ''}${rows}</figure>`;
+}
+function renderPart(p, k) {
+  if (!p) return '<p class="empty">Nothing here yet.</p>';
+  let shift = k;
+  const lo = Math.min(...(p.blocks || []).filter(b => b.type === 'neck').map(b => (b.frets || [1])[0]), 99);
+  if (lo + shift < 1) shift += 12;
+  return '<div class="part">' + (p.blocks || []).map(b => {
+    if (b.type === 'head') return `<h3 class="pt-h">${esc(trWords(b.text, shift))}</h3>`;
+    if (b.type === 'neck') return renderNeck(b, k);
+    if (b.type === 'bars') return renderBars(b, k);
+    if (b.type === 'tab') return `<figure class="pt-tab">${b.title ? `<figcaption>${esc(b.title)}</figcaption>` : ''}${k ? '<p class="pt-warn">Tab is written in the original key. It does not follow the transpose buttons.</p>' : ''}<div class="chart">${esc(b.text)}</div></figure>`;
+    const lines = trWords(b.text || '', shift).split('\n');
+    let h = '', ul = false;
+    for (const l of lines) {
+      const li = l.match(/^\s*[-*]\s+(.*)$/);
+      if (li) { if (!ul) { h += '<ul>'; ul = true; } h += `<li>${esc(li[1])}</li>`; continue; }
+      if (ul) { h += '</ul>'; ul = false; }
+      if (l.trim()) h += `<p>${esc(l)}</p>`;
+    }
+    return `<div class="pt-text">${h}${ul ? '</ul>' : ''}</div>`;
+  }).join('') + '</div>';
+}
+
 /* ---------- Search ---------- */
 const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[’'".,()!?-]/g, '');
 const sortKey = s => norm(s.title).replace(/^(the|a|an) /, '');
@@ -229,10 +319,11 @@ function searchSongs(list, q) {
 /* ---------- Rows ---------- */
 function songRow(s, n, cls = '') {
   const k = (M().tr || {})[s.id] || 0;
-  const st = stOf(s);
+  const st = stOf(s), e = E(s), b = bandOf(s);
+  const bands = (s.bands || []).length > 1 ? ' ' + s.bands.map(x => `<span class="band ${x === b ? 'on' : ''}">${esc(x)}</span>`).join('') : '';
   return `<li class="row-item st-${st} ${cls}" data-id="${s.id}"><span class="n">${n}</span>
-    <span><span class="t">${esc(s.title)}</span><span class="a">${esc(s.artist || '')}</span></span>
-    <span class="meta"><span class="pill ${st}">${STATUS_LABEL[st]}</span>${s.key ? `<span class="key">${esc(trKey(s.key, k))}</span>` : ''}</span></li>`;
+    <span><span class="t">${esc(s.title)}</span><span class="a">${esc(s.artist || '')}${bands}</span></span>
+    <span class="meta"><span class="pill ${st}">${STATUS_LABEL[st]}</span>${e.key ? `<span class="key">${esc(trKey(e.key, k))}</span>` : ''}</span></li>`;
 }
 function missingRow(title, n, note) {
   return `<li class="row-item missing"><span class="n">${n}</span><span><span class="t">${esc(title)}</span><span class="a">${esc(note || 'Not in your songbook yet')}</span></span><span></span></li>`;
@@ -251,6 +342,7 @@ function renderGig() {
     return;
   }
   const set = curSet(), q = S.gq, gf = S.gStatus;
+  S.lb = set && set.band || '';
   $('gigChips').innerHTML = statusChipsHTML(gf);
   const inSet = new Set(setSongIds(set));
   if (set) {
@@ -283,7 +375,12 @@ function renderGig() {
   const rest = searchSongs(S.songs.filter(s => !inSet.has(s.id) && stMatch(s, gf)), q);
   $('restHead').hidden = false;
   $('restHead').textContent = set ? `Not in this set (${rest.length})` : `All songs (${rest.length})`;
-  $('gigRest').innerHTML = rest.map((s, i) => songRow(s, i + 1)).join('') || '<li class="empty">Nothing matches.</li>';
+  // With a band's set open, that band's songs come first: an audible is nearly always one of them.
+  const mine = S.lb ? rest.filter(s => (s.bands || []).includes(S.lb)) : rest;
+  const others = S.lb ? rest.filter(s => !(s.bands || []).includes(S.lb)) : [];
+  $('gigRest').innerHTML = (mine.map((s, i) => songRow(s, i + 1)).join('')
+    + (others.length ? `<li class="brk">Other bands (${others.length})</li>` + others.map((s, i) => songRow(s, i + 1)).join('') : ''))
+    || '<li class="empty">Nothing matches.</li>';
 }
 
 /* ---------- Library ---------- */
@@ -306,6 +403,7 @@ function statusChipsHTML(cur) {
     .map(([id, label]) => `<button class="chip ${cur === id ? 'on' : ''} ${id === 'All' ? '' : 'stc-' + id}" data-status="${id}">${label}</button>`).join('');
 }
 function renderLibrary() {
+  S.lb = S.band === 'All' ? '' : S.band;
   const bands = ['All', ...new Set(S.songs.flatMap(s => s.bands || []))];
   $('bandChips').innerHTML = bands.map(b => `<button class="chip ${S.band === b ? 'on' : ''}" data-band="${esc(b)}">${esc(b)}</button>`).join('');
   $('statusChips').innerHTML = statusChipsHTML(S.status);
@@ -361,7 +459,7 @@ function applyTheme() {
 }
 function openSong(id, ctx, idx, kind) {
   if (ctx) { S.ctx = ctx; S.ctxIdx = idx; S.ctxKind = kind; }
-  S.cur = id;
+  S.cur = id; S.songBand = '';
   if (S.tab !== 'song') S.returnTo = S.tab;
   show('song');
   renderSong();
@@ -370,6 +468,7 @@ function openSong(id, ctx, idx, kind) {
 function views(s) {
   const v = [];
   if (s.board) v.push(['board', 'Board']);
+  (s.parts || []).forEach((p, i) => v.push(['part:' + (p.id || i), p.name || 'Part']));
   if (s.lyrics) v.push(['lyrics', 'Lyrics']);
   if (s.chart) v.push(['text', 'Notes']);
   if ((s.pages || []).length) v.push(['pages', 'PDF']);
@@ -382,10 +481,15 @@ function navTargets() {
   return [ctx[ctxIdx] || null, ctx[ctxIdx + 1] || ctx[0] || null]; // audible: back to where we were, or on to the next
 }
 async function renderSong() {
-  const s = byId(S.cur); if (!s) return show('gig');
+  const raw = byId(S.cur); if (!raw) return show('gig');
+  const s = E(raw), band = bandOf(raw), bands = raw.bands || [];
   const k = (M().tr || {})[s.id] || 0;
   $('sTitle').textContent = s.title;
-  $('sSub').textContent = [s.artist, (s.bands || []).join(', ')].filter(Boolean).join(' · ');
+  $('sSub').textContent = [s.artist, bands.length > 1 ? '' : bands[0]].filter(Boolean).join(' · ');
+  // In more than one band: chips to flip between each band's version of the song.
+  $('sBands').hidden = bands.length < 2;
+  $('sBands').innerHTML = bands.length < 2 ? '' : bands.map(b => `<button class="chip ${b === band ? 'on' : ''}" data-band="${esc(b)}">${esc(b)}</button>`).join('')
+    + `<span class="muted small">${raw.perBand && Object.keys(raw.perBand).length ? 'Tap a band for its key and notes.' : 'Same chart in both for now.'}</span>`;
   $('sStart').textContent = s.start || '';
   const key = trKey(s.key || '', k);
   $('sKey').innerHTML = key ? `${esc(key)}${s.capo ? `<small>Capo ${esc(s.capo)}</small>` : ''}${k ? `<small>(${k > 0 ? '+' : ''}${k})</small>` : ''}` : (s.capo ? `<small>Capo ${esc(s.capo)}</small>` : '');
@@ -396,7 +500,7 @@ async function renderSong() {
   $('sTempo').classList.toggle('unset', !bpm);
   TAP.times = [];
   $('sFeel').textContent = [s.feel, s.meter && s.meter !== 4 ? `${s.meter}/4` : ''].filter(Boolean).join(' · ');
-  const st = stOf(s);
+  const st = stOf(raw);
   $('sStatus').className = 'pill big ' + st; $('sStatus').textContent = STATUS_LABEL[st];
   $('stPick').hidden = true;
   $('stPick').innerHTML = STATUSES.map(x => `<button class="chip stc-${x} ${x === st ? 'on' : ''}" data-st="${x}">${STATUS_LABEL[x]}</button>`).join('') + '<span class="muted small">Sight-read and Memorized count as live-ready.</span>';
@@ -409,6 +513,7 @@ async function renderSong() {
   $('viewSeg').innerHTML = vs.length > 1 ? vs.map(([id, label]) => `<button data-view="${id}" class="${id === v ? 'on' : ''}">${label}</button>`).join('') : '';
   S.urls.forEach(u => URL.revokeObjectURL(u)); S.urls = [];
   if (v === 'board') $('sBody').innerHTML = renderBoard(s.board, k);
+  else if (v.startsWith('part:')) $('sBody').innerHTML = renderPart((s.parts || []).find((p, i) => String(p.id || i) === v.slice(5)), k);
   else if (v === 'lyrics') $('sBody').innerHTML = renderLyrics(s.lyrics, k);
   else if (v === 'text') $('sBody').innerHTML = renderLyrics(s.chart, k);
   else if (v === 'pages') {
@@ -437,7 +542,7 @@ function step(dir) {
   const inCtx = S.ctx[S.ctxIdx] === S.cur;
   S.ctxIdx = inCtx ? S.ctxIdx + dir : (dir < 0 ? S.ctxIdx : (S.ctx[S.ctxIdx + 1] ? S.ctxIdx + 1 : 0));
   if (S.ctx[S.ctxIdx] !== target) S.ctxIdx = S.ctx.indexOf(target);
-  S.cur = target;
+  S.cur = target; S.songBand = '';
   stopCount();
   renderSong();
 }
@@ -465,7 +570,7 @@ function openShapes(name) {
 }
 function closeShapes() { $('shapes').hidden = true; $('shq').blur(); }
 function renderShapes() {
-  const s = byId(S.cur), k = s ? ((M().tr || {})[s.id] || 0) : 0;
+  const s0 = byId(S.cur), s = s0 && E(s0), k = s ? ((M().tr || {})[s.id] || 0) : 0;
   const chips = s ? songChords(s, k) : [];
   $('shSong').innerHTML = chips.map(n => `<button class="chip ${n === SH.name ? 'on' : ''}" data-ch="${esc(n)}">${esc(n)}</button>`).join('');
   $('shSongWrap').hidden = !chips.length;
@@ -553,8 +658,8 @@ function tapTempo() {
   }, 1500);
 }
 function startCount(continuous) {
-  const s = byId(S.cur); if (!s) return;
-  const bpm = songBpm(s); if (!bpm) return;
+  const s0 = byId(S.cur); if (!s0) return;
+  const s = E(s0), bpm = songBpm(s); if (!bpm) return;
   stopCount();
   const meter = +s.meter || 4, bars = continuous ? Infinity : +M().ciBars || 2, total = bars * meter, ms = 60000 / bpm;
   if (M().ciSound && !CI.ac) { try { CI.ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} }
@@ -724,10 +829,11 @@ function wire() {
   $('sStatus').onclick = () => { $('stPick').hidden = !$('stPick').hidden; };
   $('stPick').onclick = async e => {
     const b = e.target.closest('[data-st]'), s = byId(S.cur); if (!b || !s) return;
-    const base = STATUSES.includes(s.status) ? s.status : 'new', m = {...(M().st || {})};
-    if (b.dataset.st === base) delete m[s.id]; else m[s.id] = {v: b.dataset.st, base};
+    const es = E(s).status, base = STATUSES.includes(es) ? es : 'new', m = {...(M().st || {})};
+    if (b.dataset.st === base) delete m[stKey(s)]; else m[stKey(s)] = {v: b.dataset.st, base};
     M().st = m; await saveMeta(); renderSong();
   };
+  $('sBands').onclick = e => { const b = e.target.closest('[data-band]'); if (b) { S.songBand = b.dataset.band; renderSong(); } };
   // Chord shapes
   $('sBody').addEventListener('click', e => { const c = e.target.closest('[data-ch]'); if (c) openShapes(c.dataset.ch); });
   $('shapesBtn').onclick = () => openShapes('');
@@ -741,7 +847,7 @@ function wire() {
   // Count-in: tap = count-in, press and hold = keep running
   let holdT = null, held = false;
   const tb = $('sTempo');
-  const hasBpm = () => !!songBpm(byId(S.cur) || {});
+  const hasBpm = () => { const s = byId(S.cur); return !!(s && songBpm(E(s))); };
   tb.addEventListener('pointerdown', () => { held = false; if (hasBpm()) holdT = setTimeout(() => { held = true; startCount(true); }, 550); else tapTempo(); });
   tb.addEventListener('pointerup', () => { clearTimeout(holdT); if (!held && hasBpm() && !TAP.times.length) startCount(false); });
   tb.addEventListener('pointerleave', () => clearTimeout(holdT));
