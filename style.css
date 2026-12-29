@@ -214,8 +214,8 @@ input[type=search]{flex:1;font-size:19px}
 /* Page up / down bar and links */
 body{padding-bottom:calc(72px + env(safe-area-inset-bottom))}
 .pager{position:fixed;left:0;right:0;bottom:0;z-index:20;display:flex;gap:8px;background:var(--bg);border-top:1px solid var(--rule);padding:6px calc(10px + env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left))}
-.pager button{flex:1;min-height:58px;border:0;border-radius:12px;background:var(--acc);color:#111;font-size:21px;font-weight:800;touch-action:manipulation}
-:root[data-theme=light] .pager button{color:#fff}
-.pager button:disabled{background:var(--card);color:var(--mute);opacity:.6}
+.pager button{flex:1;min-height:58px;border:1px solid var(--rule);border-radius:12px;background:var(--card);color:var(--mute);font-size:18px;font-weight:600;touch-action:manipulation}
+.pager button:active{border-color:var(--acc);color:var(--acc)}
+.pager button:disabled{opacity:.35}
 .links .chip{color:var(--ink);text-decoration:none;display:inline-flex;align-items:center}
 .links .chip.pick{border-color:var(--acc);color:var(--acc)}
