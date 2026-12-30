@@ -10,6 +10,10 @@ Tom's personal songbook for live gigs: charts, band and status tags, set lists. 
 
 Type a chart like a chord sheet. A line starting with `#` is a section name. Lines that are all chords (bars `|` and `x2` allowed) are highlighted and transpose with the +/- buttons. Everything else shows as written, in a fixed-width font so chords stay over the words.
 
+## Practice marks
+
+On a chart, tap **Work on** to mark the whole song or single sections, with an optional note. Marks are kept per band and work offline. With a sync key pasted in Settings, marks and status changes sync between devices through `marks.json` in a private repo; the newest change to each song wins. The **Practice** tab lists them for each band, followed by every song that isn't memorized yet.
+
 ## Live controls
 
 - Swipe left/right or the big buttons at the bottom: next/previous song in the set.

@@ -1,6 +1,6 @@
 /* GuitarPal: offline-first gig songbook. Songs sync from an encrypted library file and live in IndexedDB. */
 'use strict';
-const APP_VERSION = 'v2.9.1';
+const APP_VERSION = 'v2.10';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 // Status = how well Tom knows a song. Two of the four are OK on stage ("live-ready").
@@ -59,11 +59,11 @@ function E(s) {
   const o = s.perBand && s.perBand[bandOf(s)];
   return o ? {...s, ...o} : s;
 }
-// Device-side status is kept per band only when that band has its own status.
-const stKey = s => { const b = bandOf(s); return s.perBand && s.perBand[b] && s.perBand[b].status ? s.id + '|' + b : s.id; };
+// Device-side status is kept per band when a song is in more than one.
+const stKey = s => (s.bands || []).length > 1 ? s.id + '|' + bandOf(s) : s.id;
 // A status changed on this device wins until the library's own status for that song changes.
 function stOf(s) {
-  const o = (S.meta.st || {})[stKey(s)];
+  const all = S.meta.st || {}, o = all[stKey(s)] || all[s.id];
   const st = E(s).status;
   const base = STATUSES.includes(st) ? st : 'new';
   return o && o.base === base && STATUSES.includes(o.v) ? o.v : base;
@@ -202,7 +202,8 @@ function ticksHTML(n) {
 }
 function renderBoard(text, k) {
   const b = parseBoard(text);
-  const rows = b.secs.map(sec => {
+  const keys = secKeys(b.secs);
+  const rows = b.secs.map((sec, i) => {
     const head = (sec.name || sec.rep || sec.cue) ? `<div class="sec-h"><span class="sec-name">${esc(sec.name)}</span>${sec.rep ? `<span class="rep">${esc(sec.rep)}</span>` : ''}${sec.cue ? `<span class="sec-cue">${esc(sec.cue)}</span>` : ''}</div>` : '';
     const lines = sec.lines.map(l => {
       if (l.note !== undefined) return `<div class="rn">${esc(l.note)}</div>`;
@@ -214,7 +215,7 @@ function renderBoard(text, k) {
         return `<span class="ch"${/^(N\.?C\.?|%|-)$/i.test(t.name) ? '' : ` data-ch="${esc(trChord(t.name, k))}"`}><span class="cn">${chordHTML(t.name, k)}</span>${t.count !== undefined ? `<span class="cnt">${esc(t.count)}</span>` : ticksHTML(t.beats)}</span>`;
       }).join('') + '</div>';
     }).join('');
-    return `<div class="sec">${head}${lines}</div>`;
+    return `<div class="sec" data-sk="${esc(keys[i])}">${head}${lines}</div>`;
   }).join('');
   const form = b.form.length ? `<aside class="form"><h4>Form</h4><ol>${b.form.map(f => {
     if (!f) return '<li class="gap"></li>';
@@ -298,6 +299,44 @@ function renderPart(p, k) {
   }).join('') + '</div>';
 }
 
+/* ---------- Practice marks ----------
+  What to work on, marked on a chart at rehearsal, per song and band:
+  meta.pr["songId|band"] = {all: true, secs: ["Bridge"], note: "late on the turn", at: ms}
+  at = last change. A cleared mark stays as an empty entry so the clear reaches the other devices too.
+  Separate from status: a memorized song can still have one rough section. */
+const prKey = s => s.id + '|' + bandOf(s);
+const prLive = p => !!p && !!(p.all || (p.secs || []).length || (p.note || '').trim());
+const prOf = s => { const p = (M().pr || {})[prKey(s)]; return prLive(p) ? p : null; };
+const prText = p => [p.all ? 'Whole song' : '', ...(p.secs || [])].filter(Boolean).join(', ');
+async function setPr(s, change) {
+  const p = {all: false, secs: [], note: '', ...(prOf(s) || {}), ...change, at: Date.now()};
+  M().pr = {...(M().pr || {}), [prKey(s)]: p};
+  marksChanged(); await saveMeta();
+}
+// Names for a board's sections. A repeated name gets a number, so two Verses can be marked apart.
+function secKeys(secs) {
+  const seen = {};
+  return secs.map((x, i) => { const n = x.name || `Part ${i + 1}`; seen[n] = (seen[n] || 0) + 1; return seen[n] > 1 ? `${n} (${seen[n]})` : n; });
+}
+// Sections you can mark: the board's own, the usual ones it leaves out, and any marked before the board changed.
+function practiceSecs(s) {
+  const own = s.board ? secKeys(parseBoard(s.board).secs) : [];
+  const has = re => own.some(n => re.test(n));
+  const out = own.length ? [...(has(/intro/i) ? [] : ['Intro']), ...own, ...(has(/solo/i) ? [] : ['Solo']), ...(has(/\b(end|ending|outro|out|tag|coda)\b/i) ? [] : ['Ending'])]
+    : ['Intro', 'Verse', 'Chorus', 'Bridge', 'Solo', 'Ending'];
+  return [...out, ...((prOf(s) || {}).secs || []).filter(n => !out.includes(n))];
+}
+function renderMarks() {
+  const raw = byId(S.cur); if (!raw) return;
+  const s = E(raw), p = prOf(raw) || {}, secs = p.secs || [], n = (p.all ? 1 : 0) + secs.length;
+  $('sPrac').className = 'btn prac' + (prOf(raw) ? ' on' : '');
+  $('sPrac').textContent = n ? `⚑ Work on ${p.all ? 'all' : n}` : '⚑ Work on';
+  $('prChips').innerHTML = `<button class="chip ${p.all ? 'todo' : ''}" aria-pressed="${!!p.all}" data-all="1">Whole song</button>`
+    + practiceSecs(s).map(x => `<button class="chip ${secs.includes(x) ? 'todo' : ''}" aria-pressed="${secs.includes(x)}" data-sec="${esc(x)}">${esc(x)}</button>`).join('');
+  $('prClear').hidden = !prOf(raw);
+  $('sBody').querySelectorAll('.sec[data-sk]').forEach(el => el.classList.toggle('todo', secs.includes(el.dataset.sk)));
+}
+
 /* ---------- Search ---------- */
 const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[’'".,()!?-]/g, '');
 const sortKey = s => norm(s.title).replace(/^(the|a|an) /, '');
@@ -319,10 +358,10 @@ function searchSongs(list, q) {
 /* ---------- Rows ---------- */
 function songRow(s, n, cls = '') {
   const k = (M().tr || {})[s.id] || 0;
-  const st = stOf(s), e = E(s), b = bandOf(s);
+  const st = stOf(s), e = E(s), b = bandOf(s), p = prOf(s);
   const bands = (s.bands || []).length > 1 ? ' ' + s.bands.map(x => `<span class="band ${x === b ? 'on' : ''}">${esc(x)}</span>`).join('') : '';
   return `<li class="row-item st-${st} ${cls}" data-id="${s.id}"><span class="n">${n}</span>
-    <span><span class="t">${esc(s.title)}</span><span class="a">${esc(s.artist || '')}${bands}</span></span>
+    <span><span class="t">${esc(s.title)}</span><span class="a">${esc(s.artist || '')}${bands}</span>${p ? `<span class="todo-l">⚑ ${esc([prText(p), p.note].filter(Boolean).join(': '))}</span>` : ''}</span>
     <span class="meta"><span class="pill ${st}">${STATUS_LABEL[st]}</span>${e.key ? `<span class="key">${esc(trKey(e.key, k))}</span>` : ''}</span></li>`;
 }
 function missingRow(title, n, note) {
@@ -412,6 +451,31 @@ function renderLibrary() {
   $('songList').innerHTML = list.map((s, i) => songRow(s, i + 1)).join('') || '<li class="empty">Nothing matches.</li>';
 }
 
+/* ---------- Practice ----------
+  One list per band: what was marked at rehearsal first, then everything not memorized yet. */
+const PR_GROUPS = [['marked', 'Needs work'], ['learning', 'In progress'], ['new', 'Untouched'], ['sight', 'Sight-read, not memorized']];
+function practiceGroups() {
+  const mine = S.songs.filter(s => (s.bands || []).includes(S.lb));
+  const az = (a, b) => sortKey(a).localeCompare(sortKey(b));
+  return {mine, groups: PR_GROUPS.map(([id, label]) => ({id, label, songs: id === 'marked'
+    ? mine.filter(prOf).sort((a, b) => prOf(b).at - prOf(a).at || az(a, b))
+    : mine.filter(s => !prOf(s) && stOf(s) === id).sort(az)})).filter(g => g.songs.length)};
+}
+function renderPractice() {
+  const bands = [...new Set(S.songs.flatMap(s => s.bands || []))];
+  if (!bands.includes(M().pBand)) M().pBand = (curSet() || {}).band || bands[0] || '';
+  S.lb = M().pBand;
+  const marked = b => Object.keys(M().pr || {}).filter(k => { if (!prLive(M().pr[k])) return false; const i = k.indexOf('|'), s = byId(k.slice(0, i)); return k.slice(i + 1) === b && s && s.bands.includes(b); }).length;
+  $('pBands').innerHTML = bands.map(b => `<button class="chip ${b === S.lb ? 'on' : ''}" data-band="${esc(b)}">${esc(b)}${marked(b) ? ` ⚑${marked(b)}` : ''}</button>`).join('');
+  const {mine, groups} = practiceGroups();
+  $('pHead').innerHTML = mine.length ? `<b>${mine.filter(s => stOf(s) === 'ready').length} of ${mine.length}</b> memorized` : '';
+  $('pCopy').hidden = !groups.some(g => g.id === 'marked');
+  let n = 0;
+  $('pList').innerHTML = (!mine.length ? '<li class="empty">No songs yet.</li>' : '')
+    + (mine.length && !groups.some(g => g.id === 'marked') ? '<li class="empty">Nothing marked. Open a song and tap ⚑ Work on.</li>' : '')
+    + groups.map(g => `<li class="brk">${g.label} (${g.songs.length})</li>` + g.songs.map(s => songRow(s, ++n)).join('')).join('');
+}
+
 /* ---------- Sets ---------- */
 function renderSets() {
   const sets = [...S.sets].sort((a, b) => (b.date || '').localeCompare(a.date || '') || a.name.localeCompare(b.name));
@@ -433,6 +497,10 @@ function renderSettings() {
     : 'Locked. Your charts are not on this device yet.';
   $('unlockBox').hidden = !!S.keyRec;
   $('syncBtn').hidden = !S.keyRec;
+  $('markStatus').textContent = !m.prToken ? 'Marks stay on this device until you paste your sync key.'
+    : MS.state || (m.prDirty ? 'Changes waiting to go up.' : `In sync, last checked ${fmtTime(m.prAt)}.`);
+  $('markKeyBox').hidden = !!m.prToken && !/key/.test(MS.state);
+  $('markSync').hidden = !m.prToken;
   $('theme').value = m.theme;
   $('fontSize').innerHTML = [16, 18, 20, 22, 24, 26, 28, 32, 36, 40].map(n => `<option value="${n}" ${+m.fontSize === n ? 'selected' : ''}>${n}</option>`).join('');
   $('keepAwake').checked = !!m.keepAwake;
@@ -444,11 +512,11 @@ function renderSettings() {
 /* ---------- Tabs ---------- */
 function show(tab) {
   S.tab = tab;
-  for (const v of ['gig', 'library', 'sets', 'settings', 'song']) $('v-' + v).hidden = v !== tab;
+  for (const v of ['gig', 'practice', 'library', 'sets', 'settings', 'song']) $('v-' + v).hidden = v !== tab;
   $('top').hidden = tab === 'song';
   document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   if (tab !== 'song') { releaseWake(); stopCount(); closeShapes(); }
-  ({gig: renderGig, library: renderLibrary, sets: renderSets, settings: renderSettings}[tab] || (() => {}))();
+  ({gig: renderGig, practice: renderPractice, library: renderLibrary, sets: renderSets, settings: renderSettings}[tab] || (() => {}))();
   window.scrollTo(0, 0);
 }
 
@@ -523,7 +591,8 @@ async function renderSong() {
   $('sFeel').textContent = [s.feel, s.meter && s.meter !== 4 ? `${s.meter}/4` : ''].filter(Boolean).join(' · ');
   const st = stOf(raw);
   $('sStatus').className = 'pill big ' + st; $('sStatus').textContent = STATUS_LABEL[st];
-  $('stPick').hidden = true;
+  $('stPick').hidden = true; $('prPick').hidden = true;
+  $('prNote').value = (prOf(raw) || {}).note || '';
   $('stPick').innerHTML = STATUSES.map(x => `<button class="chip stc-${x} ${x === st ? 'on' : ''}" data-st="${x}">${STATUS_LABEL[x]}</button>`).join('') + '<span class="muted small">Sight-read and Memorized count as live-ready.</span>';
   $('tVal').textContent = k ? (k > 0 ? '+' : '') + k : '0';
   $('sNotes').textContent = s.notes || '';
@@ -548,6 +617,7 @@ async function renderSong() {
       box.insertAdjacentHTML('beforeend', `<img src="${u}" alt="">`);
     }
   } else $('sBody').innerHTML = `<p class="empty">Chart not loaded yet.${s.key ? ` Key ${esc(s.key)}${s.capo ? ', capo ' + esc(s.capo) : ''}.` : ''}</p>`;
+  renderMarks();
   const [p, n] = navTargets();
   $('sPrev').disabled = !p; $('sNext').disabled = !n;
   $('sPrevName').textContent = p ? byId(p).title : '';
@@ -713,6 +783,7 @@ let lastSync = 0;
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
   if (S.tab === 'song') requestWake();
+  syncMarks(false);
   if (Date.now() - lastSync > 60000) sync(false); // reopening the app checks for new songs
 });
 
@@ -788,6 +859,71 @@ async function unlock() {
   } finally { $('unlockBtn').disabled = false; $('unlockBtn').textContent = 'Unlock'; }
 }
 
+/* ---------- Marks sync ----------
+  Practice marks and status changes go both ways between Tom's devices through one file in a private
+  GitHub repo. The key (a token that opens only that repo) is pasted once per device and never leaves it.
+  Every entry carries the time it changed; the newest one wins, entry by entry. Offline changes wait here. */
+const MARKS_URL = 'https://api.github.com/repos/TDiBella-Personal/guitarpal-marks/contents/marks.json';
+const MS = {timer: null, busy: false, again: false, state: ''};
+const newer = (a = {}, b = {}) => { const o = {...a}; for (const k in b) if (!o[k] || (b[k].at || 0) > (o[k].at || 0)) o[k] = b[k]; return o; };
+const canon = o => JSON.stringify(Object.keys(o || {}).sort().map(k => { const v = o[k]; return [k, Object.keys(v).sort().map(x => [x, v[x]])]; }));
+const b64e = s => { let o = ''; for (const c of new TextEncoder().encode(s)) o += String.fromCharCode(c); return btoa(o); };
+function marksChanged() {
+  M().prDirty = true;
+  clearTimeout(MS.timer); MS.timer = setTimeout(() => syncMarks(false), 2500);
+}
+async function syncMarks(manual) {
+  const token = M().prToken;
+  if (!token) return;
+  if (MS.busy) { MS.again = true; return; }
+  if (!navigator.onLine) { if (manual) toast('Offline. Your marks will go up when you are back on WiFi.'); return; }
+  MS.busy = true;
+  const headers = {Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json'};
+  try {
+    for (let tries = 0; ; tries++) {
+      const r = await fetch(MARKS_URL + '?t=' + Date.now(), {headers, cache: 'no-store'});
+      if (r.status === 401 || r.status === 403) throw new Error('key');
+      let sha, far = {};
+      if (r.ok) { const f = await r.json(); sha = f.sha; far = JSON.parse(new TextDecoder().decode(b64d(f.content.replace(/\s/g, '')))); }
+      else if (r.status !== 404) throw new Error('HTTP ' + r.status);
+      // Read this device's marks after the download, so a tap made meanwhile is included.
+      const pr = newer(M().pr, far.pr), st = newer(M().st, far.st);
+      const pulled = canon(pr) !== canon(M().pr) || canon(st) !== canon(M().st);
+      M().pr = pr; M().st = st; M().prDirty = false;
+      if (pulled) refreshMarks();
+      if (canon(pr) !== canon(far.pr) || canon(st) !== canon(far.st)) {
+        const body = JSON.stringify({message: 'Practice marks', content: b64e(JSON.stringify({pr, st}, null, 1)), ...(sha ? {sha} : {})});
+        const w = await fetch(MARKS_URL, {method: 'PUT', headers: {...headers, 'Content-Type': 'application/json'}, body});
+        if (!w.ok) {
+          M().prDirty = true;
+          if ((w.status === 409 || w.status === 422) && tries < 4) continue; // another device saved first: merge again
+          throw new Error([401, 403, 404].includes(w.status) ? 'key' : 'HTTP ' + w.status);
+        }
+      }
+      break;
+    }
+    M().prAt = Date.now(); MS.state = '';
+    if (manual) toast('Practice marks are in sync');
+  } catch (e) {
+    MS.state = e.message === 'key' ? 'GitHub did not accept the key on this device. Paste a new one.' : 'Could not reach your marks. They are safe here and will retry.';
+    if (manual) toast(MS.state);
+  } finally {
+    MS.busy = false; await saveMeta();
+    if (S.tab === 'settings') renderSettings();
+    if (MS.again) { MS.again = false; marksChanged(); }
+  }
+}
+// Marks that came in from another device: update what's on screen without losing your place or a note being typed.
+function refreshMarks() {
+  if (S.tab === 'song') {
+    const raw = byId(S.cur); if (!raw) return;
+    const st = stOf(raw);
+    $('sStatus').className = 'pill big ' + st; $('sStatus').textContent = STATUS_LABEL[st];
+    if (document.activeElement !== $('prNote')) $('prNote').value = (prOf(raw) || {}).note || '';
+    renderMarks();
+  } else if (S.tab === 'gig') renderGig(); else if (S.tab === 'practice') renderPractice(); else if (S.tab === 'library') renderLibrary();
+}
+
 /* ---------- Toast ---------- */
 let toastT;
 function toast(msg) { const t = $('toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, 2600); }
@@ -825,6 +961,19 @@ function wire() {
     const ids = libFiltered().map(s => s.id);
     openSong(r.dataset.id, ids, ids.indexOf(r.dataset.id), 'list');
   };
+  // Practice
+  $('pBands').onclick = async e => { const b = e.target.closest('[data-band]'); if (b) { M().pBand = b.dataset.band; renderPractice(); await saveMeta(); } };
+  $('pList').onclick = e => {
+    const r = e.target.closest('.row-item[data-id]'); if (!r) return;
+    const ids = practiceGroups().groups.flatMap(g => g.songs.map(s => s.id));
+    openSong(r.dataset.id, ids, ids.indexOf(r.dataset.id), 'list');
+  };
+  $('pCopy').onclick = async () => {
+    const g = practiceGroups().groups.find(x => x.id === 'marked'); if (!g) return;
+    const lines = g.songs.map(s => { const p = prOf(s); return `${s.title}: ${[prText(p), p.note].filter(Boolean).join(' - ')}`; });
+    try { await navigator.clipboard.writeText(`${S.lb} practice list\n${lines.join('\n')}`); toast(`Copied ${lines.length} songs`); }
+    catch { toast('Could not copy the list on this device'); }
+  };
   // Sets
   $('setList').onclick = async e => {
     const r = e.target.closest('[data-set]'); if (!r) return;
@@ -835,6 +984,12 @@ function wire() {
   $('unlockBtn').onclick = unlock;
   $('pass').addEventListener('keydown', e => { if (e.key === 'Enter') unlock(); });
   $('syncBtn').onclick = () => sync(true);
+  $('markSave').onclick = async () => {
+    const v = $('markKey').value.trim(); if (!v) return;
+    M().prToken = v; MS.state = ''; $('markKey').value = ''; await saveMeta();
+    await syncMarks(true); renderSettings();
+  };
+  $('markSync').onclick = () => syncMarks(true);
   const pref = (id, key, conv = v => v) => { $(id).onchange = async () => { M()[key] = conv($(id).type === 'checkbox' ? $(id).checked : $(id).value); await saveMeta(); applyTheme(); }; };
   pref('theme', 'theme'); pref('fontSize', 'fontSize', Number); pref('keepAwake', 'keepAwake'); pref('ciBars', 'ciBars', Number); pref('ciSound', 'ciSound');
   // Song
@@ -853,12 +1008,26 @@ function wire() {
   $('toneBtn').onclick = () => { $('sTone').hidden = !$('sTone').hidden; };
   // Status: tap the pill on a chart to change it on this device
   $('gigChips').onclick = e => { const b = e.target.closest('[data-status]'); if (b) { S.gStatus = b.dataset.status; renderGig(); } };
-  $('sStatus').onclick = () => { $('stPick').hidden = !$('stPick').hidden; };
+  $('sStatus').onclick = () => { $('stPick').hidden = !$('stPick').hidden; $('prPick').hidden = true; };
+  // Work on: mark the whole song or single sections, for the band shown
+  $('sPrac').onclick = () => { $('prPick').hidden = !$('prPick').hidden; $('stPick').hidden = true; };
+  $('prChips').onclick = async e => {
+    const b = e.target.closest('.chip'), s = byId(S.cur); if (!b || !s) return;
+    const p = prOf(s) || {}, secs = p.secs || [], x = b.dataset.sec;
+    await setPr(s, x === undefined ? {all: !p.all} : {secs: secs.includes(x) ? secs.filter(y => y !== x) : [...secs, x]});
+    renderMarks();
+  };
+  $('prNote').oninput = async () => { const s = byId(S.cur); if (s) { await setPr(s, {note: $('prNote').value}); renderMarks(); } };
+  $('prClear').onclick = async () => {
+    const s = byId(S.cur); if (!s) return;
+    $('prNote').value = ''; await setPr(s, {all: false, secs: [], note: ''}); renderMarks(); $('prPick').hidden = true;
+    toast('Off the practice list');
+  };
   $('stPick').onclick = async e => {
     const b = e.target.closest('[data-st]'), s = byId(S.cur); if (!b || !s) return;
     const es = E(s).status, base = STATUSES.includes(es) ? es : 'new', m = {...(M().st || {})};
-    if (b.dataset.st === base) delete m[stKey(s)]; else m[stKey(s)] = {v: b.dataset.st, base};
-    M().st = m; await saveMeta(); renderSong();
+    m[stKey(s)] = {v: b.dataset.st, base, at: Date.now()};
+    M().st = m; marksChanged(); await saveMeta(); renderSong();
   };
   $('sBands').onclick = e => { const b = e.target.closest('[data-band]'); if (b) { S.songBand = b.dataset.band; renderSong(); } };
   // Chord shapes
@@ -889,7 +1058,7 @@ function wire() {
   // Keys (also Bluetooth page-turner pedals)
   document.addEventListener('keydown', e => {
     if (!$('shapes').hidden) { if (e.key === 'Escape') closeShapes(); return; }
-    if (S.tab !== 'song' || !$('finder').hidden || /INPUT|SELECT/.test(document.activeElement.tagName)) return;
+    if (S.tab !== 'song' || !$('finder').hidden || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
     if (e.key === 'ArrowRight') step(1);
     else if (e.key === 'ArrowLeft') step(-1);
     else if (e.key === 'PageDown' || e.key === ' ' || e.key === 'ArrowDown') { e.preventDefault(); pageBy(1); }
@@ -907,7 +1076,7 @@ function wire() {
     const t = e.changedTouches[0], dx = t.clientX - sx, dy = t.clientY - sy;
     if (Date.now() - st < 500 && Math.abs(dx) > 110 && Math.abs(dy) < 60) step(dx < 0 ? 1 : -1);
   }, {passive: true});
-  addEventListener('online', () => sync(false));
+  addEventListener('online', () => { sync(false); syncMarks(false); });
   addEventListener('offline', () => dot('off'));
 }
 
@@ -925,5 +1094,6 @@ async function boot() {
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
   if (S.keyRec) sync(false); else dot('off');
+  syncMarks(false);
 }
 boot().catch(e => { document.body.insertAdjacentHTML('afterbegin', `<p style="padding:20px">GuitarPal could not start: ${esc(e.message)}</p>`); });
