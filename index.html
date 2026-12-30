@@ -57,14 +57,18 @@
     <label>Sort <select id="sort"><option value="az">A-Z</option><option value="artist">Artist</option><option value="key">Key</option><option value="status">Status</option></select></label>
     <span id="count" class="muted"></span>
     <button class="btn" id="copyList">Copy list</button>
+    <button class="btn" id="editList">Remove songs</button>
   </div>
   <ol id="songList" class="list"></ol>
+  <div id="offBox" hidden><h3 class="lh" id="offHead"></h3><ol id="offList" class="list"></ol></div>
 </section>
 
 <!-- Sets -->
 <section id="v-sets" class="view" hidden>
   <p class="muted small pad">Forward a set list to Claude and it shows up here after the next sync. Tap a set to make it tonight's set.</p>
+  <div class="bar small"><span class="grow"></span><button class="btn" id="editSets">Remove sets</button></div>
   <ol id="setList" class="list"></ol>
+  <div id="offSetBox" hidden><h3 class="lh" id="offSetHead"></h3><ol id="offSetList" class="list"></ol></div>
 </section>
 
 <!-- Settings -->
@@ -143,6 +147,7 @@
     <span id="sPos" class="muted"></span>
     <button class="btn big" id="sNext"><span id="sNextName"></span> &rsaquo;</button>
   </div>
+  <p class="muted small rmfoot"><span id="rmNote"></span><button class="btn" id="rmSetBtn"></button><button class="btn" id="rmBtn"></button></p>
 </section>
 
 <!-- Page up / down, on every screen -->

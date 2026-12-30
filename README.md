@@ -14,6 +14,10 @@ Type a chart like a chord sheet. A line starting with `#` is a section name. Lin
 
 On a chart, tap **Work on** to mark the whole song or single sections, with an optional note. Marks are kept per band and work offline. With a sync key pasted in Settings, marks and status changes sync between devices through `marks.json` in a private repo; the newest change to each song wins. The **Practice** tab lists them for all bands, one band or one performance (set), followed by every other song by stage, with the count for each stage on top.
 
+## Removing songs
+
+**Remove songs** in the Library, or the button at the bottom of a chart, takes a song out of one band's lists on Tom's devices. Nothing is deleted: **Removed** at the bottom of the Library puts it back with its marks and status. A set that names the song keeps showing it. Whole sets are removed from the Sets tab, and a chart opened from a set has a button to take that song out of it; both can be put back from the Sets tab.
+
 ## Live controls
 
 - Swipe left/right or the big buttons at the bottom: next/previous song in the set.
