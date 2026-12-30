@@ -12,7 +12,7 @@ Type a chart like a chord sheet. A line starting with `#` is a section name. Lin
 
 ## Practice marks
 
-On a chart, tap **Work on** to mark the whole song or single sections, with an optional note. Marks are kept per band and work offline. With a sync key pasted in Settings, marks and status changes sync between devices through `marks.json` in a private repo; the newest change to each song wins. The **Practice** tab lists them for all bands, one band or one performance (set), followed by every song that isn't memorized yet.
+On a chart, tap **Work on** to mark the whole song or single sections, with an optional note. Marks are kept per band and work offline. With a sync key pasted in Settings, marks and status changes sync between devices through `marks.json` in a private repo; the newest change to each song wins. The **Practice** tab lists them for all bands, one band or one performance (set), followed by every other song by stage, with the count for each stage on top.
 
 ## Live controls
 

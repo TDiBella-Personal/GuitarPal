@@ -356,10 +356,10 @@ function searchSongs(list, q) {
 }
 
 /* ---------- Rows ---------- */
-function songRow(s, n, cls = '') {
+function songRow(s, n, cls = '', tag = false) {
   const k = (M().tr || {})[s.id] || 0;
   const st = stOf(s), e = E(s), b = bandOf(s), p = prOf(s);
-  const bands = (s.bands || []).length > 1 ? ' ' + s.bands.map(x => `<span class="band ${x === b ? 'on' : ''}">${esc(x)}</span>`).join('') : '';
+  const bands = (s.bands || []).length > 1 || tag ? ' ' + (tag ? [b] : s.bands).map(x => `<span class="band ${x === b ? 'on' : ''}">${esc(x)}</span>`).join('') : '';
   return `<li class="row-item st-${st} ${cls}" data-id="${s.id}"><span class="n">${n}</span>
     <span><span class="t">${esc(s.title)}</span><span class="a">${esc(s.artist || '')}${bands}</span>${p ? `<span class="todo-l">⚑ ${esc([prText(p), p.note].filter(Boolean).join(': '))}</span>` : ''}</span>
     <span class="meta"><span class="pill ${st}">${STATUS_LABEL[st]}</span>${e.key ? `<span class="key">${esc(trKey(e.key, k))}</span>` : ''}</span></li>`;
@@ -452,9 +452,9 @@ function renderLibrary() {
 }
 
 /* ---------- Practice ----------
-  What was marked at rehearsal first, then everything not memorized yet. For all bands, one band, or one
+  Every song by stage: what was marked at rehearsal first, memorized last, with the counts on top. For all bands, one band, or one
   performance (a set). Rows are song + band: a song in two bands has its own marks and status in each. */
-const PR_GROUPS = [['marked', 'Needs work'], ['learning', 'In progress'], ['new', 'Untouched'], ['sight', 'Sight-read, not memorized']];
+const PR_GROUPS = [['marked', 'Needs work'], ['learning', 'In progress'], ['new', 'Untouched'], ['sight', 'Sight-read'], ['ready', 'Memorized']];
 const allBands = () => [...new Set(S.songs.flatMap(s => s.bands || []))];
 // Run fn as if this band were the one picked, so status, key and marks are that band's.
 function asBand(b, fn) { const was = S.lb; S.lb = b; try { return fn(); } finally { S.lb = was; } }
@@ -482,12 +482,15 @@ function renderPractice() {
   const sets = S.sets.filter(x => band === 'All' || x.band === band).sort((a, b) => (b.date || '').localeCompare(a.date || '') || a.name.localeCompare(b.name));
   $('pSet').innerHTML = `<option value="">Any, show all songs</option>` + sets.map(x => `<option value="${esc(x.id)}" ${set === x ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
   const {mine, groups} = practiceGroups();
-  $('pHead').innerHTML = mine.length ? `<b>${mine.filter(x => x.st === 'ready').length} of ${mine.length}</b> memorized` : '';
+  $('pHead').innerHTML = mine.length ? `<b>${mine.length}</b> songs` : '';
+  // The big picture: how many songs sit in each stage. Tap one to jump to it.
+  $('pStages').innerHTML = PR_GROUPS.map(([id, label]) => { const g = groups.find(x => x.id === id), c = g ? g.rows.length : 0; return `<button class="stage stg-${id}" data-stage="${id}" ${c ? '' : 'disabled'}><b>${c}</b><span>${label}</span></button>`; }).join('');
+  const tag = !set && band === 'All';
   $('pCopy').hidden = !groups.some(g => g.id === 'marked');
   let n = 0;
   $('pList').innerHTML = (!mine.length ? '<li class="empty">No songs yet.</li>' : '')
     + (mine.length && !groups.some(g => g.id === 'marked') ? '<li class="empty">Nothing marked. Open a song and tap ⚑ Work on.</li>' : '')
-    + groups.map(g => `<li class="brk">${g.label} (${g.rows.length})</li>` + g.rows.map(x => asBand(x.b, () => songRow(x.s, ++n)).replace('<li ', `<li data-pi="${n - 1}" `)).join('')).join('');
+    + groups.map(g => `<li class="brk" id="pg-${g.id}">${g.label} (${g.rows.length})</li>` + g.rows.map(x => asBand(x.b, () => songRow(x.s, ++n, '', tag)).replace('<li ', `<li data-pi="${n - 1}" `)).join('')).join('');
 }
 
 /* ---------- Sets ---------- */
@@ -981,6 +984,10 @@ function wire() {
   $('pBands').onclick = async e => {
     const b = e.target.closest('[data-band]'); if (!b) return;
     M().pBand = b.dataset.band; M().pSet = ''; renderPractice(); await saveMeta();
+  };
+  $('pStages').onclick = e => {
+    const b = e.target.closest('[data-stage]'), g = b && $('pg-' + b.dataset.stage); if (!g) return;
+    window.scrollTo(0, g.getBoundingClientRect().top + scrollY - $('top').offsetHeight);
   };
   $('pSet').onchange = async () => {
     M().pSet = $('pSet').value;
