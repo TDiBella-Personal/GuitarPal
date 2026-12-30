@@ -1,6 +1,6 @@
 /* GuitarPal: offline-first gig songbook. Songs sync from an encrypted library file and live in IndexedDB. */
 'use strict';
-const APP_VERSION = 'v2.10';
+const APP_VERSION = 'v2.11';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 // Status = how well Tom knows a song. Two of the four are OK on stage ("live-ready").
@@ -356,10 +356,10 @@ function searchSongs(list, q) {
 }
 
 /* ---------- Rows ---------- */
-function songRow(s, n, cls = '') {
+function songRow(s, n, cls = '', tag = false) {
   const k = (M().tr || {})[s.id] || 0;
   const st = stOf(s), e = E(s), b = bandOf(s), p = prOf(s);
-  const bands = (s.bands || []).length > 1 ? ' ' + s.bands.map(x => `<span class="band ${x === b ? 'on' : ''}">${esc(x)}</span>`).join('') : '';
+  const bands = (s.bands || []).length > 1 || tag ? ' ' + (tag ? [b] : s.bands).map(x => `<span class="band ${x === b ? 'on' : ''}">${esc(x)}</span>`).join('') : '';
   return `<li class="row-item st-${st} ${cls}" data-id="${s.id}"><span class="n">${n}</span>
     <span><span class="t">${esc(s.title)}</span><span class="a">${esc(s.artist || '')}${bands}</span>${p ? `<span class="todo-l">⚑ ${esc([prText(p), p.note].filter(Boolean).join(': '))}</span>` : ''}</span>
     <span class="meta"><span class="pill ${st}">${STATUS_LABEL[st]}</span>${e.key ? `<span class="key">${esc(trKey(e.key, k))}</span>` : ''}</span></li>`;
@@ -452,28 +452,45 @@ function renderLibrary() {
 }
 
 /* ---------- Practice ----------
-  One list per band: what was marked at rehearsal first, then everything not memorized yet. */
-const PR_GROUPS = [['marked', 'Needs work'], ['learning', 'In progress'], ['new', 'Untouched'], ['sight', 'Sight-read, not memorized']];
+  Every song by stage: what was marked at rehearsal first, memorized last, with the counts on top. For all bands, one band, or one
+  performance (a set). Rows are song + band: a song in two bands has its own marks and status in each. */
+const PR_GROUPS = [['marked', 'Needs work'], ['learning', 'In progress'], ['new', 'Untouched'], ['sight', 'Sight-read'], ['ready', 'Memorized']];
+const allBands = () => [...new Set(S.songs.flatMap(s => s.bands || []))];
+// Run fn as if this band were the one picked, so status, key and marks are that band's.
+function asBand(b, fn) { const was = S.lb; S.lb = b; try { return fn(); } finally { S.lb = was; } }
+const pSet = () => S.sets.find(x => x.id === M().pSet) || null;
 function practiceGroups() {
-  const mine = S.songs.filter(s => (s.bands || []).includes(S.lb));
-  const az = (a, b) => sortKey(a).localeCompare(sortKey(b));
-  return {mine, groups: PR_GROUPS.map(([id, label]) => ({id, label, songs: id === 'marked'
-    ? mine.filter(prOf).sort((a, b) => prOf(b).at - prOf(a).at || az(a, b))
-    : mine.filter(s => !prOf(s) && stOf(s) === id).sort(az)})).filter(g => g.songs.length)};
+  const set = pSet(), band = M().pBand;
+  const az = (a, b) => sortKey(a.s).localeCompare(sortKey(b.s)) || a.b.localeCompare(b.b);
+  const mine = (set ? [...new Set(setSongIds(set))].map(id => ({s: byId(id), b: asBand(set.band || '', () => bandOf(byId(id)))}))
+    : S.songs.flatMap(s => (s.bands || []).filter(b => band === 'All' || b === band).map(b => ({s, b}))).sort(az))
+    .map(x => asBand(x.b, () => ({...x, p: prOf(x.s), st: stOf(x.s)})));
+  return {mine, groups: PR_GROUPS.map(([id, label]) => ({id, label, rows: id === 'marked'
+    ? mine.filter(x => x.p).sort((a, b) => set ? 0 : b.p.at - a.p.at) // a set keeps its running order
+    : mine.filter(x => !x.p && x.st === id)})).filter(g => g.rows.length)};
 }
 function renderPractice() {
-  const bands = [...new Set(S.songs.flatMap(s => s.bands || []))];
-  if (!bands.includes(M().pBand)) M().pBand = (curSet() || {}).band || bands[0] || '';
-  S.lb = M().pBand;
-  const marked = b => Object.keys(M().pr || {}).filter(k => { if (!prLive(M().pr[k])) return false; const i = k.indexOf('|'), s = byId(k.slice(0, i)); return k.slice(i + 1) === b && s && s.bands.includes(b); }).length;
-  $('pBands').innerHTML = bands.map(b => `<button class="chip ${b === S.lb ? 'on' : ''}" data-band="${esc(b)}">${esc(b)}${marked(b) ? ` ⚑${marked(b)}` : ''}</button>`).join('');
+  const bands = allBands();
+  if (M().pSet && !pSet()) M().pSet = '';
+  if (M().pBand !== 'All' && !bands.includes(M().pBand)) M().pBand = 'All';
+  const set = pSet(), band = M().pBand;
+  S.lb = set ? set.band || '' : band === 'All' ? '' : band;
+  const marked = b => S.songs.filter(s => (s.bands || []).includes(b) && asBand(b, () => prOf(s))).length;
+  const count = {}; for (const b of bands) count[b] = marked(b);
+  count.All = bands.reduce((n, b) => n + count[b], 0);
+  $('pBands').innerHTML = ['All', ...bands].map(b => `<button class="chip ${b === band ? 'on' : ''}" data-band="${esc(b)}">${esc(b)}${count[b] ? ` ⚑${count[b]}` : ''}</button>`).join('');
+  const sets = S.sets.filter(x => band === 'All' || x.band === band).sort((a, b) => (b.date || '').localeCompare(a.date || '') || a.name.localeCompare(b.name));
+  $('pSet').innerHTML = `<option value="">Any, show all songs</option>` + sets.map(x => `<option value="${esc(x.id)}" ${set === x ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
   const {mine, groups} = practiceGroups();
-  $('pHead').innerHTML = mine.length ? `<b>${mine.filter(s => stOf(s) === 'ready').length} of ${mine.length}</b> memorized` : '';
+  $('pHead').innerHTML = mine.length ? `<b>${mine.length}</b> songs` : '';
+  // The big picture: how many songs sit in each stage. Tap one to jump to it.
+  $('pStages').innerHTML = PR_GROUPS.map(([id, label]) => { const g = groups.find(x => x.id === id), c = g ? g.rows.length : 0; return `<button class="stage stg-${id}" data-stage="${id}" ${c ? '' : 'disabled'}><b>${c}</b><span>${label}</span></button>`; }).join('');
+  const tag = !set && band === 'All';
   $('pCopy').hidden = !groups.some(g => g.id === 'marked');
   let n = 0;
   $('pList').innerHTML = (!mine.length ? '<li class="empty">No songs yet.</li>' : '')
     + (mine.length && !groups.some(g => g.id === 'marked') ? '<li class="empty">Nothing marked. Open a song and tap ⚑ Work on.</li>' : '')
-    + groups.map(g => `<li class="brk">${g.label} (${g.songs.length})</li>` + g.songs.map(s => songRow(s, ++n)).join('')).join('');
+    + groups.map(g => `<li class="brk" id="pg-${g.id}">${g.label} (${g.rows.length})</li>` + g.rows.map(x => asBand(x.b, () => songRow(x.s, ++n, '', tag)).replace('<li ', `<li data-pi="${n - 1}" `)).join('')).join('');
 }
 
 /* ---------- Sets ---------- */
@@ -537,9 +554,10 @@ function applyTheme() {
   document.documentElement.dataset.theme = M().theme;
   document.documentElement.style.setProperty('--cfs', M().fontSize + 'px');
 }
-function openSong(id, ctx, idx, kind) {
-  if (ctx) { S.ctx = ctx; S.ctxIdx = idx; S.ctxKind = kind; }
-  S.cur = id; S.songBand = '';
+// ctxBands: which band's version each song in ctx is, when the list mixes bands.
+function openSong(id, ctx, idx, kind, ctxBands) {
+  if (ctx) { S.ctx = ctx; S.ctxIdx = idx; S.ctxKind = kind; S.ctxBands = ctxBands || null; }
+  S.cur = id; S.songBand = ctxBands ? ctxBands[idx] : '';
   if (S.tab !== 'song') { S.returnTo = S.tab; S.returnY = window.scrollY; }
   show('song');
   renderSong();
@@ -634,7 +652,7 @@ function step(dir) {
   const inCtx = S.ctx[S.ctxIdx] === S.cur;
   S.ctxIdx = inCtx ? S.ctxIdx + dir : (dir < 0 ? S.ctxIdx : (S.ctx[S.ctxIdx + 1] ? S.ctxIdx + 1 : 0));
   if (S.ctx[S.ctxIdx] !== target) S.ctxIdx = S.ctx.indexOf(target);
-  S.cur = target; S.songBand = '';
+  S.cur = target; S.songBand = S.ctxBands ? S.ctxBands[S.ctxIdx] || '' : '';
   stopCount();
   renderSong();
 }
@@ -891,7 +909,8 @@ async function syncMarks(manual) {
       const pulled = canon(pr) !== canon(M().pr) || canon(st) !== canon(M().st);
       M().pr = pr; M().st = st; M().prDirty = false;
       if (pulled) refreshMarks();
-      if (canon(pr) !== canon(far.pr) || canon(st) !== canon(far.st)) {
+      // No file yet, or a key that can't see the repo: both answer 404. Saving tells them apart.
+      if (!sha || canon(pr) !== canon(far.pr) || canon(st) !== canon(far.st)) {
         const body = JSON.stringify({message: 'Practice marks', content: b64e(JSON.stringify({pr, st}, null, 1)), ...(sha ? {sha} : {})});
         const w = await fetch(MARKS_URL, {method: 'PUT', headers: {...headers, 'Content-Type': 'application/json'}, body});
         if (!w.ok) {
@@ -962,16 +981,28 @@ function wire() {
     openSong(r.dataset.id, ids, ids.indexOf(r.dataset.id), 'list');
   };
   // Practice
-  $('pBands').onclick = async e => { const b = e.target.closest('[data-band]'); if (b) { M().pBand = b.dataset.band; renderPractice(); await saveMeta(); } };
+  $('pBands').onclick = async e => {
+    const b = e.target.closest('[data-band]'); if (!b) return;
+    M().pBand = b.dataset.band; M().pSet = ''; renderPractice(); await saveMeta();
+  };
+  $('pStages').onclick = e => {
+    const b = e.target.closest('[data-stage]'), g = b && $('pg-' + b.dataset.stage); if (!g) return;
+    window.scrollTo(0, g.getBoundingClientRect().top + scrollY - $('top').offsetHeight);
+  };
+  $('pSet').onchange = async () => {
+    M().pSet = $('pSet').value;
+    renderPractice(); await saveMeta();
+  };
   $('pList').onclick = e => {
-    const r = e.target.closest('.row-item[data-id]'); if (!r) return;
-    const ids = practiceGroups().groups.flatMap(g => g.songs.map(s => s.id));
-    openSong(r.dataset.id, ids, ids.indexOf(r.dataset.id), 'list');
+    const r = e.target.closest('.row-item[data-pi]'); if (!r) return;
+    const rows = practiceGroups().groups.flatMap(g => g.rows), i = +r.dataset.pi;
+    openSong(rows[i].s.id, rows.map(x => x.s.id), i, 'list', rows.map(x => x.b));
   };
   $('pCopy').onclick = async () => {
     const g = practiceGroups().groups.find(x => x.id === 'marked'); if (!g) return;
-    const lines = g.songs.map(s => { const p = prOf(s); return `${s.title}: ${[prText(p), p.note].filter(Boolean).join(' - ')}`; });
-    try { await navigator.clipboard.writeText(`${S.lb} practice list\n${lines.join('\n')}`); toast(`Copied ${lines.length} songs`); }
+    const set = pSet(), all = !set && M().pBand === 'All';
+    const lines = g.rows.map(x => `${x.s.title}${all ? ` (${x.b})` : ''}: ${[prText(x.p), x.p.note].filter(Boolean).join(' - ')}`);
+    try { await navigator.clipboard.writeText(`${set ? set.name : all ? 'My' : M().pBand} practice list\n${lines.join('\n')}`); toast(`Copied ${lines.length} songs`); }
     catch { toast('Could not copy the list on this device'); }
   };
   // Sets
